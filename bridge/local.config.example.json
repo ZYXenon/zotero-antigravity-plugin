@@ -1,0 +1,9 @@
+{
+  "defaultModel": "gemini-4-neon-high",
+  "workspace": "C:\\path\\to\\your\\Paper Reading",
+  "project": "Paper Reading",
+  "addDirs": [
+    "C:\\path\\to\\your\\Zotero"
+  ],
+  "agentsFile": "C:\\path\\to\\your\\Paper Reading\\AGENTS.md"
+}
