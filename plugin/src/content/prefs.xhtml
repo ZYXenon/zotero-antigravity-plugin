@@ -1,0 +1,109 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vbox xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
+      xmlns:html="http://www.w3.org/1999/xhtml"
+      id="zotero-antigravity-prefs"
+      style="padding: 12px 16px;">
+  <groupbox>
+    <label><html:h2>Antigravity AI 默认模式与连接</html:h2></label>
+    <hbox align="center" style="margin: 6px 0;">
+      <label value="默认对话模式：" style="width: 140px;"/>
+      <menulist preference="extensions.zotero.antigravity.mode" flex="1">
+        <menupopup>
+          <menuitem label="本地桥接 (agy CLI)" value="bridge"/>
+          <menuitem label="直连 Gemini API" value="gemini"/>
+          <menuitem label="直连 OpenAI 兼容接口" value="openai"/>
+        </menupopup>
+      </menulist>
+    </hbox>
+    <hbox align="center" style="margin: 6px 0;">
+      <label value="本地桥接地址：" style="width: 140px;"/>
+      <html:input type="text" preference="extensions.zotero.antigravity.bridgeUrl" style="flex:1;"/>
+    </hbox>
+    <hbox align="center" style="margin: 6px 0;">
+      <label value="默认模型（agy）：" style="width: 140px;"/>
+      <html:input type="text" preference="extensions.zotero.antigravity.bridgeModel" placeholder="gemini-4-neon-high" style="flex:1;"/>
+    </hbox>
+    <hbox align="center" style="margin: 6px 0;">
+      <label value="绑定项目（--project）：" style="width: 140px;"/>
+      <html:input type="text" preference="extensions.zotero.antigravity.bridgeProject" placeholder="留空则读取 bridge/local.config.json" style="flex:1;"/>
+    </hbox>
+    <hbox align="center" style="margin: 6px 0;">
+      <label value="工作区目录（cwd）：" style="width: 140px;"/>
+      <html:input type="text" preference="extensions.zotero.antigravity.bridgeWorkspace" placeholder="留空则读取 bridge/local.config.json" style="flex:1;"/>
+    </hbox>
+    <hbox align="center" style="margin: 6px 0;">
+      <label value="附加目录（--add-dir）：" style="width: 140px;"/>
+      <html:input type="text" preference="extensions.zotero.antigravity.bridgeAddDirs" placeholder="留空则读取 bridge/local.config.json" style="flex:1;"/>
+    </hbox>
+    <hbox align="center" style="margin: 6px 0;">
+      <label value="AGENTS.md 路径：" style="width: 140px;"/>
+      <html:input type="text" preference="extensions.zotero.antigravity.bridgeAgentsFile" placeholder="留空则读取 bridge/local.config.json" style="flex:1;"/>
+    </hbox>
+    <hbox align="center" style="margin: 6px 0;">
+      <checkbox preference="extensions.zotero.antigravity.bridgeAutoApprove" label="自动批准无头工具权限（zotero MCP / 读取截图等）"/>
+    </hbox>
+    <hbox align="center" style="margin: 6px 0;">
+      <label value="桥接脚本路径：" style="width: 140px;"/>
+      <html:input type="text" preference="extensions.zotero.antigravity.bridgeScriptPath" style="flex:1;"/>
+    </hbox>
+    <hbox align="center" style="margin: 6px 0;">
+      <label value="Node.js 路径（可选）：" style="width: 140px;"/>
+      <html:input type="text" preference="extensions.zotero.antigravity.nodePath" placeholder="留空自动检测" style="flex:1;"/>
+    </hbox>
+  </groupbox>
+
+  <groupbox style="margin-top: 12px;">
+    <label><html:h2>直连 Gemini API</html:h2></label>
+    <hbox align="center" style="margin: 6px 0;">
+      <label value="API Base URL：" style="width: 140px;"/>
+      <html:input type="text" preference="extensions.zotero.antigravity.geminiBaseUrl" style="flex:1;"/>
+    </hbox>
+    <hbox align="center" style="margin: 6px 0;">
+      <label value="API Key：" style="width: 140px;"/>
+      <html:input type="password" preference="extensions.zotero.antigravity.geminiApiKey" style="flex:1;"/>
+    </hbox>
+    <hbox align="center" style="margin: 6px 0;">
+      <label value="模型名称：" style="width: 140px;"/>
+      <html:input type="text" preference="extensions.zotero.antigravity.geminiModel" placeholder="gemini-2.5-flash" style="flex:1;"/>
+    </hbox>
+  </groupbox>
+
+  <groupbox style="margin-top: 12px;">
+    <label><html:h2>直连 OpenAI 兼容 API（OpenAI / DeepSeek / Ollama）</html:h2></label>
+    <hbox align="center" style="margin: 6px 0;">
+      <label value="API Base URL：" style="width: 140px;"/>
+      <html:input type="text" preference="extensions.zotero.antigravity.openaiBaseUrl" style="flex:1;"/>
+    </hbox>
+    <hbox align="center" style="margin: 6px 0;">
+      <label value="API Key（本地可留空）：" style="width: 140px;"/>
+      <html:input type="password" preference="extensions.zotero.antigravity.openaiApiKey" style="flex:1;"/>
+    </hbox>
+    <hbox align="center" style="margin: 6px 0;">
+      <label value="模型名称：" style="width: 140px;"/>
+      <html:input type="text" preference="extensions.zotero.antigravity.openaiModel" placeholder="gpt-4o-mini" style="flex:1;"/>
+    </hbox>
+  </groupbox>
+
+  <groupbox style="margin-top: 12px;">
+    <label><html:h2>论文上下文与系统提示词</html:h2></label>
+    <hbox align="center" style="margin: 6px 0;">
+      <label value="默认附带范围：" style="width: 140px;"/>
+      <menulist preference="extensions.zotero.antigravity.contextMode" flex="1">
+        <menupopup>
+          <menuitem label="标题摘要 + 当前页" value="page_and_meta"/>
+          <menuitem label="标题摘要 + 论文全文" value="fulltext"/>
+          <menuitem label="仅标题与摘要" value="meta"/>
+          <menuitem label="不附带论文上下文" value="none"/>
+        </menupopup>
+      </menulist>
+    </hbox>
+    <hbox align="center" style="margin: 6px 0;">
+      <label value="最大上下文字符数：" style="width: 140px;"/>
+      <html:input type="number" preference="extensions.zotero.antigravity.maxContextChars" style="width:120px;"/>
+    </hbox>
+    <vbox style="margin: 6px 0;">
+      <label value="系统提示词（System Prompt）："/>
+      <html:textarea rows="4" preference="extensions.zotero.antigravity.systemPrompt" style="width:100%; margin-top:4px;"/>
+    </vbox>
+  </groupbox>
+</vbox>
