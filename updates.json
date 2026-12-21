@@ -1,0 +1,18 @@
+{
+  "addons": {
+    "zotero-antigravity@xenon.plugin": {
+      "updates": [
+        {
+          "version": "0.2.0",
+          "update_link": "https://github.com/ZYXenon/zotero-antigravity-plugin/releases/download/v0.2.0/zotero-antigravity.xpi",
+          "applications": {
+            "zotero": {
+              "strict_min_version": "6.999",
+              "strict_max_version": "10.*"
+            }
+          }
+        }
+      ]
+    }
+  }
+}
