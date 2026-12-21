@@ -8,6 +8,12 @@
 
 ---
 
+## 界面预览
+
+![Zotero Antigravity 侧边栏界面预览](docs/assets/zotero-sidebar-preview.png)
+
+---
+
 ## 核心特性
 - **阅读器右侧独立侧栏标签页**：直接嵌入 Zotero PDF 阅读器右侧导航栏，拥有完整高度的清爽对话界面（自适应浅色/深色主题），也支持 `工具 → 打开 Antigravity AI 标签页` 或 `↗` 弹出独立窗口。
 - **直接粘贴文字与公式/图表截图**：在输入框直接 `Ctrl+V` 粘贴截图、拖拽图片或点击图片图标上传。
@@ -16,6 +22,7 @@
 - **工作区绑定与 `AGENTS.md` 注入（v0.2.0）**：支持通过本地配置或插件设置绑定 `workspace`、`project`、`addDirs` 与 `AGENTS.md` 文件，让 `agy` 具备你的论文阅读规则与 Zotero 目录访问权限。
 - **模型快速切换（v0.2.0）**：输入框左下角内置 `agy` 模型下拉菜单（默认 `gemini-4-neon-high`），连接桥接后自动从 `/api/models` 加载可用模型列表。
   > **提示**：目前插件默认使用 `gemini-4-neon-high`（`Gemini Neon (High)`）。如果你的 `agy` 账号暂无该模型或希望使用其他模型，请在输入框左下角下拉框切换，或在 `bridge/local.config.json`（`defaultModel`）与插件设置中自行修改。
+- **同篇论文多会话历史（v0.2.0）**：点击右上角 `🕒` 抽屉即可按论文新建、切换、删除多条历史对话，自动保留各条会话对应的 `agy` 会话 ID。
 - **直连 API 原生论文工具箱（v0.3.0）**：不启动本地桥接时，OpenAI 兼容与 Gemini API 同样可主动调用 `get_paper_outline`、`search_paper`、`read_paper_pages`、`get_paper_annotations` 查阅整篇论文与你的批注，并支持注入 `AGENTS.md` 与配置 `reasoning_effort`。
 
 ---
