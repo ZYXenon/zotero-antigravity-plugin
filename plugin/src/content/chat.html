@@ -90,7 +90,7 @@
         </label>
         <label class="za-field">
           <span>AGENTS.md</span>
-          <input id="set-bridgeAgentsFile" type="text" placeholder="留空则读取 bridge/local.config.json" />
+          <input id="set-bridgeAgentsFile" type="text" placeholder="留空读取 local.config.json（直连 API 亦生效）" />
         </label>
         <label class="za-field za-field-checkbox">
           <input id="set-bridgeAutoApprove" type="checkbox" checked />
@@ -135,6 +135,15 @@
         <label class="za-field">
           <span>模型名称</span>
           <input id="set-openaiModel" type="text" placeholder="gpt-4o-mini" />
+        </label>
+        <label class="za-field">
+          <span>推理强度</span>
+          <select id="set-openaiReasoningEffort">
+            <option value="">默认（不传）</option>
+            <option value="low">low</option>
+            <option value="medium">medium</option>
+            <option value="high">high</option>
+          </select>
         </label>
       </div>
 
@@ -185,7 +194,7 @@
           id="za-input"
           class="za-input"
           rows="1"
-          placeholder="输入问题或粘贴截图；GPT 模式可粘贴本地 PDF、文本文件的完整路径"
+          placeholder="输入问题或粘贴截图；直连 API 模式可自动查目录、翻页、搜原文与读批注"
         ></textarea>
         <div class="za-composer-bar">
           <div class="za-composer-left">

@@ -37,7 +37,7 @@
     </hbox>
     <hbox align="center" style="margin: 6px 0;">
       <label value="AGENTS.md 路径：" style="width: 140px;"/>
-      <html:input type="text" preference="extensions.zotero.antigravity.bridgeAgentsFile" placeholder="留空则读取 bridge/local.config.json" style="flex:1;"/>
+      <html:input type="text" preference="extensions.zotero.antigravity.bridgeAgentsFile" placeholder="留空读取 local.config.json（填写后直连 API 亦自动注入）" style="flex:1;"/>
     </hbox>
     <hbox align="center" style="margin: 6px 0;">
       <checkbox preference="extensions.zotero.antigravity.bridgeAutoApprove" label="自动批准无头工具权限（zotero MCP / 读取截图等）"/>
@@ -82,6 +82,17 @@
       <label value="模型名称：" style="width: 140px;"/>
       <html:input type="text" preference="extensions.zotero.antigravity.openaiModel" placeholder="gpt-4o-mini" style="flex:1;"/>
     </hbox>
+    <hbox align="center" style="margin: 6px 0;">
+      <label value="推理强度（可选）：" style="width: 140px;"/>
+      <menulist preference="extensions.zotero.antigravity.openaiReasoningEffort" flex="1">
+        <menupopup>
+          <menuitem label="默认（不传）" value=""/>
+          <menuitem label="low" value="low"/>
+          <menuitem label="medium" value="medium"/>
+          <menuitem label="high" value="high"/>
+        </menupopup>
+      </menulist>
+    </hbox>
   </groupbox>
 
   <groupbox style="margin-top: 12px;">
@@ -100,6 +111,7 @@
     <hbox align="center" style="margin: 6px 0;">
       <label value="最大上下文字符数：" style="width: 140px;"/>
       <html:input type="number" preference="extensions.zotero.antigravity.maxContextChars" style="width:120px;"/>
+      <label value="（默认 80000）" style="margin-left: 8px; opacity: 0.7;"/>
     </hbox>
     <vbox style="margin: 6px 0;">
       <label value="系统提示词（System Prompt）："/>

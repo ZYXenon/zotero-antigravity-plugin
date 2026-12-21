@@ -209,3 +209,259 @@ async function testFileTool() {
   console.log("[PASS] direct answer, streamed file call, provenance and read error");
 }
 await testFileTool();
+
+async function testOpenAIPaperAgent() {
+  const stream = (choices) =>
+    new Response(
+      choices
+        .map((c) => "data: " + JSON.stringify({ choices: [c] }) + "\n\n")
+        .join("") + "data: [DONE]\n\n"
+    );
+
+  const originalFetch = globalThis.fetch;
+  try {
+    // 1. Multi-step search_paper -> read_paper_pages -> final answer + agentsGuide + reasoning_effort
+    const toolEvents = [];
+    const seenBodies = [];
+    let callStep = 0;
+    globalThis.fetch = async (_, opts) => {
+      const body = JSON.parse(opts.body);
+      seenBodies.push(body);
+      callStep++;
+      if (callStep === 1) {
+        return stream([
+          {
+            delta: {
+              tool_calls: [
+                {
+                  index: 0,
+                  id: "tc_search",
+                  function: {
+                    name: "search_paper",
+                    arguments: JSON.stringify({ query: "Eq. 3", max_matches: 5 }),
+                  },
+                },
+              ],
+            },
+          },
+          { delta: {}, finish_reason: "tool_calls" },
+        ]);
+      }
+      if (callStep === 2) {
+        return stream([
+          {
+            delta: {
+              tool_calls: [
+                {
+                  index: 0,
+                  id: "tc_read",
+                  function: {
+                    name: "read_paper_pages",
+                    arguments: JSON.stringify({ start_page: 2, end_page: 3 }),
+                  },
+                },
+              ],
+            },
+          },
+          { delta: {}, finish_reason: "tool_calls" },
+        ]);
+      }
+      return stream([{ delta: { content: "Eq. 3 defines scaled attention." }, finish_reason: "stop" }]);
+    };
+
+    const res = await ZAClients.streamChat({
+      mode: "openai",
+      prefs: { openaiModel: "gpt-test", openaiReasoningEffort: "high" },
+      message: "Eq. 3 定义了什么？",
+      paperContext: {
+        itemKey: "KEY123",
+        mode: "page_and_meta",
+        title: "Attention Paper",
+        pageNumber: 7,
+        pageCount: 15,
+      },
+      agentsGuide: "ALWAYS_CITE_PAGE_NUMBERS",
+      paperTools: {
+        getOutline: async () => "- 1. Intro (p.1)",
+        searchPaper: async (q, m) => `Match for ${q} (limit ${m}) on p.2`,
+        readPages: async (s, e) => `Content of pages ${s}-${e}: Eq. 3`,
+        getAnnotations: async () => "User note: check scaling factor",
+      },
+      onTool: (msg) => toolEvents.push(msg),
+    });
+
+    assert.equal(res.fullText, "Eq. 3 defines scaled attention.");
+    assert.equal(callStep, 3);
+    assert.equal(seenBodies[0].reasoning_effort, "high");
+    assert.ok(seenBodies[0].messages[0].content.includes("ALWAYS_CITE_PAGE_NUMBERS"));
+    assert.ok(seenBodies[0].messages[0].content.includes("get_paper_outline"));
+    const toolNames = seenBodies[0].tools.map((t) => t.function.name);
+    assert.deepEqual(toolNames, [
+      "get_paper_outline",
+      "read_paper_pages",
+      "search_paper",
+      "get_paper_annotations",
+    ]);
+    assert.equal(seenBodies[1].messages.at(-1).content, "Match for Eq. 3 (limit 5) on p.2");
+    assert.equal(seenBodies[2].messages.at(-1).content, "Content of pages 2-3: Eq. 3");
+    assert.equal(toolEvents.length, 2);
+
+    // 2. Fallback when server rejects reasoning_effort on round 0
+    let fallbackStep = 0;
+    globalThis.fetch = async (_, opts) => {
+      const body = JSON.parse(opts.body);
+      fallbackStep++;
+      if (fallbackStep === 1) {
+        assert.equal(body.reasoning_effort, "high");
+        return new Response("Unknown parameter: reasoning_effort is not supported", { status: 400 });
+      }
+      assert.equal(body.reasoning_effort, undefined);
+      return stream([{ delta: { content: "fallback ok" }, finish_reason: "stop" }]);
+    };
+    const fbRes = await ZAClients.streamChat({
+      mode: "openai",
+      prefs: { openaiModel: "compat", openaiReasoningEffort: "high" },
+      message: "hi",
+      paperContext: { mode: "none" },
+    });
+    assert.equal(fbRes.fullText, "fallback ok");
+    assert.equal(fallbackStep, 2);
+
+    // 3. mode === "none" omits paper tools
+    globalThis.fetch = async (_, opts) => {
+      const body = JSON.parse(opts.body);
+      assert.equal(body.tools, undefined);
+      assert.ok(!body.messages[0].content.includes("read_paper_pages"));
+      return stream([{ delta: { content: "no tools" }, finish_reason: "stop" }]);
+    };
+    const noneRes = await ZAClients.streamChat({
+      mode: "openai",
+      prefs: { openaiModel: "compat" },
+      message: "hi",
+      paperContext: { itemKey: "KEY123", mode: "none" },
+      paperTools: { getOutline: async () => "x", readPages: async () => "x", searchPaper: async () => "x", getAnnotations: async () => "x" },
+    });
+    assert.equal(noneRes.fullText, "no tools");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  console.log("[PASS] OpenAI Paper Agent loop, reasoning_effort fallback, AGENTS.md, and mode=none");
+}
+
+async function testGeminiPaperAgent() {
+  const sse = (objs) =>
+    new Response(objs.map((o) => "data: " + JSON.stringify(o) + "\n\n").join(""));
+
+  const originalFetch = globalThis.fetch;
+  try {
+    const seenBodies = [];
+    const toolEvents = [];
+    let step = 0;
+    globalThis.fetch = async (_, opts) => {
+      const body = JSON.parse(opts.body);
+      seenBodies.push(body);
+      step++;
+      if (step === 1) {
+        return sse([
+          {
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      functionCall: {
+                        name: "get_paper_annotations",
+                        args: {},
+                      },
+                      thoughtSignature: "sig-xyz-123",
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ]);
+      }
+      if (step === 2) {
+        return sse([
+          {
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      functionCall: {
+                        name: "read_paper_pages",
+                        args: { start_page: 4 },
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ]);
+      }
+      return sse([
+        {
+          candidates: [
+            { content: { parts: [{ text: "结合你的批注与第 4 页结果如下。" }] } },
+          ],
+        },
+      ]);
+    };
+
+    const res = await ZAClients.streamChat({
+      mode: "gemini",
+      prefs: {
+        geminiApiKey: "test-key",
+        geminiModel: "gemini-2.5-pro",
+      },
+      message: "结合我的批注解释第 4 页",
+      paperContext: {
+        itemKey: "GEM123",
+        mode: "page_and_meta",
+        title: "Gemini Paper",
+        pageNumber: 1,
+      },
+      agentsGuide: "GEMINI_AGENTS_RULE",
+      paperTools: {
+        getOutline: async () => "- 1. Intro (p.1)",
+        searchPaper: async () => "none",
+        readPages: async () => {
+          throw new Error("PDF locked");
+        },
+        getAnnotations: async () => "Highlight: key theorem",
+      },
+      onTool: (msg) => toolEvents.push(msg),
+    });
+
+    assert.equal(res.fullText, "结合你的批注与第 4 页结果如下。");
+    assert.equal(step, 3);
+    assert.ok(seenBodies[0].system_instruction.parts[0].text.includes("GEMINI_AGENTS_RULE"));
+    assert.equal(
+      seenBodies[0].tools[0].functionDeclarations.map((d) => d.name).join(","),
+      "get_paper_outline,read_paper_pages,search_paper,get_paper_annotations"
+    );
+    // Verify thoughtSignature was preserved verbatim in model turn
+    const modelTurn1 = seenBodies[1].contents.at(-2);
+    assert.equal(modelTurn1.role, "model");
+    assert.equal(modelTurn1.parts[0].thoughtSignature, "sig-xyz-123");
+    assert.equal(
+      seenBodies[1].contents.at(-1).parts[0].functionResponse.response.result,
+      "Highlight: key theorem"
+    );
+    // Verify tool error is returned gracefully to model
+    assert.equal(
+      seenBodies[2].contents.at(-1).parts[0].functionResponse.response.result,
+      "工具执行失败：PDF locked"
+    );
+    assert.deepEqual(toolEvents, ["已读取本篇批注与笔记"]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  console.log("[PASS] Gemini Paper Agent functionCall loop, thoughtSignature preservation, and error handling");
+}
+
+await testOpenAIPaperAgent();
+await testGeminiPaperAgent();

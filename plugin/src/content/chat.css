@@ -214,7 +214,8 @@ body {
   flex-shrink: 0;
   color: var(--za-text-muted);
 }
-.za-field > input {
+.za-field > input,
+.za-field > select {
   flex: 1;
   min-width: 0;
   border: 1px solid var(--za-border);
@@ -225,7 +226,8 @@ body {
   color: var(--za-text);
   outline: none;
 }
-.za-field > input:focus {
+.za-field > input:focus,
+.za-field > select:focus {
   border-color: var(--za-accent);
 }
 

@@ -2,6 +2,23 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.3.0] - 2026-12-21
+
+### Added
+- **直连 API 原生论文工具箱（Paper Agent）**：无需启动本地桥接服务，直连 OpenAI 兼容 API 与 Gemini API 均可主动调用：
+  - `get_paper_outline`：读取 PDF 书签目录（无内嵌书签时自动识别章节标题）。
+  - `search_paper`：全篇关键词检索并返回命中页码与上下文片段。
+  - `read_paper_pages`：按页码范围精读当前 PDF 原文（单次最多 8 页，带页缓存与全文缓存回退）。
+  - `get_paper_annotations`：读取当前论文的 Zotero 高亮、批注与笔记。
+- **Gemini Function Calling 工具循环**：与 OpenAI 兼容模式对齐，支持多轮 `functionCall` / `functionResponse` SSE 循环，并原样保留 `thoughtSignature` 与不支持工具时的优雅降级。
+- **直连 API `AGENTS.md` 注入**：填写 `AGENTS.md` 路径后，直连 OpenAI / Gemini 模式同样会自动加载该规则文件。
+- **OpenAI 兼容推理强度参数**：新增可选 `openaiReasoningEffort`（默认不传 / `low` / `medium` / `high`），遇到不支持该参数的兼容服务时自动降级重试。
+
+### Changed
+- `maxContextChars` 默认值从 `24000` 提升至 `80000`，以更好容纳长论文全文。
+- OpenAI / Gemini 单次提问最大工具调用轮数提升至 `8` 轮，并支持同轮结果去重缓存。
+- 同步更新插件 ID 为 `zotero-antigravity@xenon.plugin` 与正式 GitHub 仓库/更新清单链接。
+
 ## [0.2.0] - 2026-12-20
 
 ### Added

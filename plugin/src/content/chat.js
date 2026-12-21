@@ -31,8 +31,9 @@
     openaiBaseUrl: "https://api.openai.com/v1",
     openaiApiKey: "",
     openaiModel: "gpt-4o-mini",
+    openaiReasoningEffort: "",
     contextMode: "page_and_meta",
-    maxContextChars: 24000,
+    maxContextChars: 80000,
     systemPrompt:
       "你是一位严谨、耐心的学术论文阅读助手。请使用清晰易懂的中文回答用户关于当前论文的问题。" +
       "涉及数学公式时请使用标准 LaTeX 语法（行内公式用 $...$，独立公式块用 $$...$$）。" +
@@ -96,6 +97,7 @@
     openaiBaseUrl: document.getElementById("set-openaiBaseUrl"),
     openaiApiKey: document.getElementById("set-openaiApiKey"),
     openaiModel: document.getElementById("set-openaiModel"),
+    openaiReasoningEffort: document.getElementById("set-openaiReasoningEffort"),
     systemPrompt: document.getElementById("set-systemPrompt"),
   };
 
@@ -952,11 +954,25 @@
 
 
     try {
+      let agentsGuide = "";
+      if (
+        (activeMode === "openai" || activeMode === "gemini") &&
+        host &&
+        typeof host.readAgentsGuide === "function"
+      ) {
+        try {
+          agentsGuide = (await host.readAgentsGuide()) || "";
+        } catch {
+          agentsGuide = "";
+        }
+      }
       const result = await streamChat({
         mode: activeMode,
         prefs: requestPrefs,
         history: historySnapshot,
         message: text,
+        paperTools: host?.paperTools || null,
+        agentsGuide,
         readLocalFile: host?.readReferencedFiles ? async path => {
           if (!window.ZAClients.isUserFilePath(path, userTurns)) {
             throw new Error("只能读取用户在此对话中明确给出完整路径的 PDF 或文本文件。");

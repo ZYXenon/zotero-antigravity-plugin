@@ -14,6 +14,7 @@ pref("extensions.zotero.antigravity.geminiModel", "gemini-2.5-flash");
 pref("extensions.zotero.antigravity.openaiBaseUrl", "https://api.openai.com/v1");
 pref("extensions.zotero.antigravity.openaiApiKey", "");
 pref("extensions.zotero.antigravity.openaiModel", "gpt-4o-mini");
+pref("extensions.zotero.antigravity.openaiReasoningEffort", "");
 pref("extensions.zotero.antigravity.contextMode", "page_and_meta");
-pref("extensions.zotero.antigravity.maxContextChars", 24000);
+pref("extensions.zotero.antigravity.maxContextChars", 80000);
 pref("extensions.zotero.antigravity.systemPrompt", "你是一位严谨、耐心的学术论文阅读助手。请使用清晰易懂的中文回答用户关于当前论文的问题。涉及数学公式时请使用标准 LaTeX 语法（行内公式用 $...$，独立公式块用 $$...$$）。如果用户粘贴了公式或图表截图，请仔细观察图中符号、下标、变量与曲线后再作答。");

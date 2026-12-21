@@ -23,6 +23,7 @@ var PREF_KEYS = [
   "openaiBaseUrl",
   "openaiApiKey",
   "openaiModel",
+  "openaiReasoningEffort",
   "contextMode",
   "maxContextChars",
   "systemPrompt",
@@ -45,8 +46,9 @@ var PREF_DEFAULTS = {
   openaiBaseUrl: "https://api.openai.com/v1",
   openaiApiKey: "",
   openaiModel: "gpt-4o-mini",
+  openaiReasoningEffort: "",
   contextMode: "page_and_meta",
-  maxContextChars: 24000,
+  maxContextChars: 80000,
   systemPrompt:
     "你是一位严谨、耐心的学术论文阅读助手。请使用清晰易懂的中文回答用户关于当前论文的问题。" +
     "涉及数学公式时请使用标准 LaTeX 语法（行内公式用 $...$，独立公式块用 $$...$$）。" +
@@ -330,8 +332,33 @@ async function resolveBibItemAndPdf(hintItem) {
   return { bibItem, pdfAttachment };
 }
 
-async function extractReaderPageInfo(win, pdfAttachment) {
-  const result = { pageNumber: null, pageCount: null, pageText: "" };
+var paperPageCache = new Map();
+var PAPER_CACHE_MAX_DOCS = 5;
+var PAPER_TOOL_MAX_PAGES = 8;
+var PAPER_TOOL_MAX_PAGE_CHARS = 32000;
+var PAPER_TOOL_MAX_ANNOTATIONS_CHARS = 24000;
+var PAPER_TOOL_MAX_AGENTS_CHARS = 12000;
+
+function getOrCreatePageCache(cacheKey) {
+  if (!cacheKey) return null;
+  if (paperPageCache.has(cacheKey)) {
+    const existing = paperPageCache.get(cacheKey);
+    // Refresh LRU order
+    paperPageCache.delete(cacheKey);
+    paperPageCache.set(cacheKey, existing);
+    return existing;
+  }
+  const map = new Map();
+  paperPageCache.set(cacheKey, map);
+  while (paperPageCache.size > PAPER_CACHE_MAX_DOCS) {
+    const oldestKey = paperPageCache.keys().next().value;
+    paperPageCache.delete(oldestKey);
+  }
+  return map;
+}
+
+function findActivePdfReader(win, pdfAttachment) {
+  const result = { reader: null, pdfDoc: null, pageNumber: null, pageCount: null };
   try {
     const w = win || latestActiveWin || Zotero.getMainWindow();
     if (!w || !w.Zotero_Tabs || !Zotero.Reader) return result;
@@ -365,6 +392,7 @@ async function extractReaderPageInfo(win, pdfAttachment) {
     }
 
     if (!reader) return result;
+    result.reader = reader;
 
     const internal = reader._internalReader || reader;
     const state = internal?._state || {};
@@ -378,7 +406,6 @@ async function extractReaderPageInfo(win, pdfAttachment) {
       result.pageCount = pagesCount;
     }
 
-    // Try extracting live text from PDF.js document inside the reader iframe
     const pdfWin =
       reader._iframeWindow ||
       internal?._iframeWindow ||
@@ -396,24 +423,426 @@ async function extractReaderPageInfo(win, pdfAttachment) {
     if (!result.pageNumber && typeof pdfApp?.page === "number" && pdfApp.page > 0) {
       result.pageNumber = pdfApp.page;
     }
+    result.pdfDoc = pdfDoc;
+  } catch (err) {
+    logError("findActivePdfReader failed", err);
+  }
+  return result;
+}
 
-    if (pdfDoc && result.pageNumber && typeof pdfDoc.getPage === "function") {
-      const page = await pdfDoc.getPage(result.pageNumber);
-      if (page && typeof page.getTextContent === "function") {
-        const textContent = await page.getTextContent();
-        if (textContent && Array.isArray(textContent.items)) {
-          result.pageText = textContent.items
-            .map((it) => (it && typeof it.str === "string" ? it.str : ""))
-            .join(" ")
-            .replace(/\s+/g, " ")
-            .trim();
-        }
-      }
+async function getPdfPageText(pdfDoc, pageNum, cacheMap) {
+  if (!pdfDoc || typeof pdfDoc.getPage !== "function") return "";
+  if (cacheMap && cacheMap.has(pageNum)) {
+    return cacheMap.get(pageNum);
+  }
+  const page = await pdfDoc.getPage(pageNum);
+  if (!page || typeof page.getTextContent !== "function") return "";
+  const textContent = await page.getTextContent();
+  let out = "";
+  if (textContent && Array.isArray(textContent.items)) {
+    for (const it of textContent.items) {
+      if (!it || typeof it.str !== "string") continue;
+      out += it.str + (it.hasEOL ? "\n" : " ");
+    }
+  }
+  const cleaned = out
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  if (cacheMap) {
+    cacheMap.set(pageNum, cleaned);
+  }
+  return cleaned;
+}
+
+async function extractReaderPageInfo(win, pdfAttachment) {
+  const result = { pageNumber: null, pageCount: null, pageText: "" };
+  try {
+    const info = findActivePdfReader(win, pdfAttachment);
+    result.pageNumber = info.pageNumber;
+    result.pageCount = info.pageCount;
+
+    if (info.pdfDoc && info.pageNumber) {
+      const cacheKey =
+        pdfAttachment?.id && info.pdfDoc.numPages
+          ? `${pdfAttachment.id}:${info.pdfDoc.numPages}`
+          : null;
+      const cacheMap = getOrCreatePageCache(cacheKey);
+      result.pageText = await getPdfPageText(info.pdfDoc, info.pageNumber, cacheMap);
     }
   } catch (err) {
     logError("extractReaderPageInfo failed", err);
   }
   return result;
+}
+
+async function resolvePdfDestPageNumber(pdfDoc, dest) {
+  if (!dest) return null;
+  try {
+    let resolved = dest;
+    if (typeof resolved === "string" && typeof pdfDoc.getDestination === "function") {
+      resolved = await pdfDoc.getDestination(resolved);
+    }
+    if (Array.isArray(resolved) && resolved[0] !== undefined) {
+      if (typeof pdfDoc.getPageIndex === "function") {
+        const idx = await pdfDoc.getPageIndex(resolved[0]);
+        if (typeof idx === "number" && idx >= 0) return idx + 1;
+      }
+    }
+  } catch {
+    // Ignore unresolved bookmark destination
+  }
+  return null;
+}
+
+async function getPaperOutline(hintItem, win) {
+  const { bibItem, pdfAttachment } = await resolveBibItemAndPdf(hintItem);
+  if (!bibItem) return "当前未选中论文，无法获取目录。";
+  if (!pdfAttachment) return "当前论文未找到 PDF 附件。";
+
+  const { pdfDoc, pageCount } = findActivePdfReader(win, pdfAttachment);
+  const totalPages = pdfDoc?.numPages || pageCount || null;
+
+  if (pdfDoc && typeof pdfDoc.getOutline === "function") {
+    try {
+      const outline = await pdfDoc.getOutline();
+      if (Array.isArray(outline) && outline.length > 0) {
+        const lines = [];
+        const walk = async (nodes, depth) => {
+          if (depth > 3 || lines.length >= 120) return;
+          for (const node of nodes) {
+            if (lines.length >= 120) break;
+            const title = String(node?.title || "").trim();
+            if (!title) continue;
+            const p = await resolvePdfDestPageNumber(pdfDoc, node.dest);
+            const indent = "  ".repeat(depth);
+            lines.push(p ? `${indent}- ${title} (p.${p})` : `${indent}- ${title}`);
+            if (Array.isArray(node.items) && node.items.length > 0) {
+              await walk(node.items, depth + 1);
+            }
+          }
+        };
+        await walk(outline, 0);
+        if (lines.length > 0) {
+          const header = totalPages
+            ? `PDF 目录（共 ${totalPages} 页）：`
+            : "PDF 目录：";
+          const suffix =
+            lines.length >= 120 ? "\n（目录项过多，已截断至 120 条）" : "";
+          return `${header}\n${lines.join("\n")}${suffix}`;
+        }
+      }
+    } catch (err) {
+      logError("getPaperOutline pdfDoc.getOutline failed", err);
+    }
+  }
+
+  // Fallback: scan likely section headings from fulltext cache or first pages
+  const headingLines = [];
+  const headingRe =
+    /^(?:\d+(?:\.\d+){0,2}\.?\s+[A-Z\u4e00-\u9fa5][^\n]{2,70}|(?:Abstract|Introduction|Related Work|Background|Method(?:ology|s)?|Approach|Experiments?|Results?|Discussion|Conclusion(?:s)?|References|Appendix(?:\s+[A-Z0-9]+)?))\b/;
+  const seen = new Set();
+  const collectHeadings = (text, pageNum = null) => {
+    for (const raw of String(text || "").split(/\r?\n/)) {
+      const line = raw.trim();
+      if (!line || line.length > 80 || seen.has(line)) continue;
+      if (headingRe.test(line)) {
+        seen.add(line);
+        headingLines.push(pageNum ? `- ${line} (p.${pageNum})` : `- ${line}`);
+        if (headingLines.length >= 60) return;
+      }
+    }
+  };
+
+  if (pdfDoc && totalPages) {
+    const cacheMap = getOrCreatePageCache(`${pdfAttachment.id}:${pdfDoc.numPages}`);
+    const scanLimit = Math.min(totalPages, 25);
+    for (let p = 1; p <= scanLimit && headingLines.length < 60; p++) {
+      try {
+        const text = await getPdfPageText(pdfDoc, p, cacheMap);
+        collectHeadings(text, p);
+      } catch {
+        // Ignore single page error
+      }
+    }
+  } else {
+    const ft = await extractFullText(pdfAttachment, 200000);
+    if (ft.fullText) {
+      collectHeadings(ft.fullText, null);
+    }
+  }
+
+  if (headingLines.length > 0) {
+    const header = totalPages
+      ? `该 PDF 无内嵌书签，以下为自动识别的章节标题（共 ${totalPages} 页）：`
+      : "该 PDF 无内嵌书签，以下为自动识别的章节标题：";
+    return `${header}\n${headingLines.join("\n")}`;
+  }
+
+  return totalPages
+    ? `该 PDF 无内嵌书签目录（共 ${totalPages} 页）。请直接调用 search_paper 按关键词定位，或调用 read_paper_pages 分页阅读。`
+    : "该 PDF 暂未打开且无内嵌书签目录。请先在阅读器中打开 PDF，或尝试调用 search_paper / read_paper_pages。";
+}
+
+async function readPaperPages(startPage, endPage, hintItem, win) {
+  const { bibItem, pdfAttachment } = await resolveBibItemAndPdf(hintItem);
+  if (!bibItem) return "当前未选中论文，无法读取页面。";
+  if (!pdfAttachment) return "当前论文未找到 PDF 附件。";
+
+  let s = Number.parseInt(startPage, 10);
+  if (!Number.isFinite(s) || s < 1) {
+    return "参数错误：start_page 必须是大于等于 1 的整数。";
+  }
+  let e =
+    endPage !== undefined && endPage !== null && String(endPage).trim() !== ""
+      ? Number.parseInt(endPage, 10)
+      : s;
+  if (!Number.isFinite(e) || e < 1) e = s;
+  if (e < s) {
+    const tmp = s;
+    s = e;
+    e = tmp;
+  }
+
+  const { pdfDoc, pageCount } = findActivePdfReader(win, pdfAttachment);
+  if (pdfDoc && pdfDoc.numPages) {
+    const total = pdfDoc.numPages;
+    s = Math.min(Math.max(1, s), total);
+    e = Math.min(Math.max(s, e), total);
+    let truncatedRangeNote = "";
+    if (e - s + 1 > PAPER_TOOL_MAX_PAGES) {
+      e = s + PAPER_TOOL_MAX_PAGES - 1;
+      truncatedRangeNote = `\n（单次最多读取 ${PAPER_TOOL_MAX_PAGES} 页，已自动截断至第 ${e} 页；如需继续请再次调用。）`;
+    }
+
+    const cacheMap = getOrCreatePageCache(`${pdfAttachment.id}:${total}`);
+    const chunks = [];
+    let usedChars = 0;
+    let truncatedChars = false;
+    for (let p = s; p <= e; p++) {
+      const pageText = await getPdfPageText(pdfDoc, p, cacheMap);
+      const block = `=== 第 ${p} / ${total} 页 ===\n${pageText || "（该页无提取文本，可能是纯图或扫描页）"}`;
+      if (usedChars + block.length > PAPER_TOOL_MAX_PAGE_CHARS) {
+        const remain = PAPER_TOOL_MAX_PAGE_CHARS - usedChars;
+        if (remain > 200) {
+          chunks.push(block.slice(0, remain) + "\n…（已达单次字符上限，已截断）");
+        }
+        truncatedChars = true;
+        break;
+      }
+      chunks.push(block);
+      usedChars += block.length + 2;
+    }
+    return (
+      chunks.join("\n\n") +
+      truncatedRangeNote +
+      (truncatedChars ? "\n（后续内容因长度上限已截断，请缩小页码范围继续读取。）" : "")
+    );
+  }
+
+  // Fallback when PDF tab isn't open: use Zotero fulltext cache
+  const ft = await extractFullText(pdfAttachment, 400000);
+  if (!ft.fullText) {
+    return "当前论文 PDF 未在阅读器中打开，且 Zotero 尚无全文索引缓存。请在阅读器中打开 PDF 后重试。";
+  }
+  const ffPages = ft.fullText.split(/\f/);
+  if (ffPages.length > 1) {
+    const total = ffPages.length;
+    s = Math.min(Math.max(1, s), total);
+    e = Math.min(Math.max(s, e), total, s + PAPER_TOOL_MAX_PAGES - 1);
+    const out = [];
+    for (let p = s; p <= e; p++) {
+      out.push(`=== 第 ${p} / ${total} 页（索引缓存）===\n${ffPages[p - 1].trim()}`);
+    }
+    return out.join("\n\n").slice(0, PAPER_TOOL_MAX_PAGE_CHARS);
+  }
+
+  const approxTotal = pageCount || Math.max(1, Math.ceil(ft.fullText.length / 3200));
+  const charsPerPage = Math.ceil(ft.fullText.length / approxTotal);
+  const startIdx = Math.max(0, (s - 1) * charsPerPage);
+  const endIdx = Math.min(ft.fullText.length, e * charsPerPage, startIdx + PAPER_TOOL_MAX_PAGE_CHARS);
+  if (startIdx >= ft.fullText.length) {
+    return `超出全文索引缓存范围（约 ${approxTotal} 页）。请先在阅读器中打开 PDF 获取精确分页。`;
+  }
+  return (
+    `（提示：PDF 阅读器未打开，以下按 Zotero 全文索引缓存估算第 ${s}–${e} 页区间，约共 ${approxTotal} 页）\n\n` +
+    ft.fullText.slice(startIdx, endIdx)
+  );
+}
+
+async function searchPaperText(query, maxMatches, hintItem, win) {
+  const q = String(query || "").trim();
+  if (!q) return "参数错误：query 不能为空。";
+  const limitRaw = Number.parseInt(maxMatches, 10);
+  const limit = Number.isFinite(limitRaw)
+    ? Math.min(25, Math.max(1, limitRaw))
+    : 12;
+
+  const { bibItem, pdfAttachment } = await resolveBibItemAndPdf(hintItem);
+  if (!bibItem) return "当前未选中论文，无法检索。";
+  if (!pdfAttachment) return "当前论文未找到 PDF 附件。";
+
+  const needle = q.replace(/\s+/g, " ").toLowerCase();
+  const matches = [];
+  const collectMatches = (text, pageLabel) => {
+    const norm = String(text || "").replace(/\s+/g, " ");
+    const lower = norm.toLowerCase();
+    let idx = lower.indexOf(needle);
+    while (idx !== -1 && matches.length < limit) {
+      const from = Math.max(0, idx - 180);
+      const to = Math.min(norm.length, idx + needle.length + 180);
+      const snippet =
+        (from > 0 ? "…" : "") +
+        norm.slice(from, to).trim() +
+        (to < norm.length ? "…" : "");
+      matches.push(`[${pageLabel}] ${snippet}`);
+      idx = lower.indexOf(needle, idx + Math.max(1, needle.length));
+    }
+  };
+
+  const { pdfDoc } = findActivePdfReader(win, pdfAttachment);
+  if (pdfDoc && pdfDoc.numPages) {
+    const total = pdfDoc.numPages;
+    const cacheMap = getOrCreatePageCache(`${pdfAttachment.id}:${total}`);
+    for (let p = 1; p <= total && matches.length < limit; p++) {
+      try {
+        const text = await getPdfPageText(pdfDoc, p, cacheMap);
+        if (text) collectMatches(text, `第 ${p} 页`);
+      } catch {
+        // Ignore single page error
+      }
+    }
+    if (matches.length === 0) {
+      return `在全篇 ${total} 页中未找到关键词「${q}」。请尝试缩短关键词或换用英文术语/同义词重试。`;
+    }
+    return `在论文中检索「${q}」命中 ${matches.length} 处${matches.length >= limit ? "（已达上限）" : ""}：\n\n${matches.join("\n\n")}`;
+  }
+
+  // Fallback: search Zotero fulltext cache
+  const ft = await extractFullText(pdfAttachment, 400000);
+  if (!ft.fullText) {
+    return "当前论文 PDF 未打开且无全文索引缓存，无法检索。请先在阅读器中打开 PDF。";
+  }
+  collectMatches(ft.fullText, "全文缓存");
+  if (matches.length === 0) {
+    return `在 Zotero 全文索引缓存中未找到关键词「${q}」。`;
+  }
+  return `在全文索引缓存中检索「${q}」命中 ${matches.length} 处：\n\n${matches.join("\n\n")}`;
+}
+
+function stripHtmlTags(html) {
+  return String(html || "")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(p|div|li|h[1-6])>/gi, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&amp;/gi, "&")
+    .replace(/&quot;/gi, '"')
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+async function getPaperAnnotations(hintItem) {
+  const { bibItem, pdfAttachment } = await resolveBibItemAndPdf(hintItem);
+  if (!bibItem) return "当前未选中论文，无法读取批注。";
+
+  const sections = [];
+
+  if (pdfAttachment && typeof pdfAttachment.getAnnotations === "function") {
+    try {
+      const anns = pdfAttachment.getAnnotations() || [];
+      const annLines = [];
+      for (const ann of anns) {
+        if (!ann) continue;
+        const type = ann.annotationType || "annotation";
+        let pageLabel = ann.annotationPageLabel || "";
+        if (!pageLabel && ann.annotationPosition) {
+          try {
+            const pos =
+              typeof ann.annotationPosition === "string"
+                ? JSON.parse(ann.annotationPosition)
+                : ann.annotationPosition;
+            if (typeof pos?.pageIndex === "number" && pos.pageIndex >= 0) {
+              pageLabel = String(pos.pageIndex + 1);
+            }
+          } catch {
+            // Ignore malformed position JSON
+          }
+        }
+        const text = String(ann.annotationText || "").trim();
+        const comment = String(ann.annotationComment || "").trim();
+        if (!text && !comment) continue;
+        const head = pageLabel ? `- [p.${pageLabel} · ${type}]` : `- [${type}]`;
+        const parts = [head];
+        if (text) parts.push(`  原文: ${text}`);
+        if (comment) parts.push(`  批注: ${comment}`);
+        annLines.push(parts.join("\n"));
+      }
+      if (annLines.length > 0) {
+        sections.push(`### PDF 批注与高亮（共 ${annLines.length} 条）\n${annLines.join("\n")}`);
+      }
+    } catch (err) {
+      logError("getPaperAnnotations failed", err);
+    }
+  }
+
+  if (typeof bibItem.getNotes === "function") {
+    try {
+      const noteIDs = bibItem.getNotes() || [];
+      const noteBlocks = [];
+      for (const id of noteIDs) {
+        const note = await Zotero.Items.getAsync(id);
+        if (!note || typeof note.getNote !== "function") continue;
+        const plain = stripHtmlTags(note.getNote());
+        if (plain) {
+          noteBlocks.push(plain);
+        }
+      }
+      if (noteBlocks.length > 0) {
+        sections.push(
+          `### 论文笔记（共 ${noteBlocks.length} 条）\n` +
+            noteBlocks.map((b, i) => `#### 笔记 ${i + 1}\n${b}`).join("\n\n")
+        );
+      }
+    } catch (err) {
+      logError("getPaperAnnotations notes failed", err);
+    }
+  }
+
+  if (sections.length === 0) {
+    return "本篇论文暂无 Zotero 批注或笔记。";
+  }
+
+  const combined = sections.join("\n\n");
+  if (combined.length > PAPER_TOOL_MAX_ANNOTATIONS_CHARS) {
+    return (
+      combined.slice(0, PAPER_TOOL_MAX_ANNOTATIONS_CHARS) +
+      "\n\n（批注与笔记内容较长，已截断至 24,000 字符。）"
+    );
+  }
+  return combined;
+}
+
+async function readAgentsGuide() {
+  try {
+    const prefs = getPrefs();
+    const target = String(prefs.bridgeAgentsFile || "").trim();
+    if (!target) return "";
+    const exists = await IOUtils.exists(target);
+    if (!exists) return "";
+    const stat = await IOUtils.stat(target);
+    if (!stat || stat.type !== "regular") return "";
+    const content = String(await IOUtils.readUTF8(target)).trim();
+    if (!content) return "";
+    return content.length > PAPER_TOOL_MAX_AGENTS_CHARS
+      ? content.slice(0, PAPER_TOOL_MAX_AGENTS_CHARS)
+      : content;
+  } catch {
+    return "";
+  }
 }
 
 async function extractFullText(pdfAttachment, maxChars) {
@@ -435,7 +864,7 @@ async function extractFullText(pdfAttachment, maxChars) {
     if (!clean) {
       return { fullText: "", hasFullText: false, truncated: false };
     }
-    const limit = Number.isFinite(maxChars) && maxChars > 500 ? maxChars : 24000;
+    const limit = Number.isFinite(maxChars) && maxChars > 500 ? maxChars : 80000;
     if (clean.length > limit) {
       return {
         fullText: clean.slice(0, limit),
@@ -453,7 +882,7 @@ async function extractFullText(pdfAttachment, maxChars) {
 async function getPaperContext(requestedMode, hintItem, win) {
   const prefs = getPrefs();
   const mode = requestedMode || prefs.contextMode || "page_and_meta";
-  const maxChars = Number(prefs.maxContextChars) || 24000;
+  const maxChars = Number(prefs.maxContextChars) || 80000;
 
   const { bibItem, pdfAttachment } = await resolveBibItemAndPdf(hintItem);
   if (!bibItem) {
@@ -755,6 +1184,15 @@ function createHostBridge(win, getItem) {
   return {
     getPrefs,
     readReferencedFiles,
+    readAgentsGuide,
+    paperTools: {
+      getOutline: () => getPaperOutline(getItem(), win),
+      readPages: (startPage, endPage) =>
+        readPaperPages(startPage, endPage, getItem(), win),
+      searchPaper: (query, maxMatches) =>
+        searchPaperText(query, maxMatches, getItem(), win),
+      getAnnotations: () => getPaperAnnotations(getItem()),
+    },
     setPref,
     getTheme: () => getTheme(win),
     loadSessions,
