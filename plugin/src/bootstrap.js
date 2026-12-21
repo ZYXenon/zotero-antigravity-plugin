@@ -3,7 +3,7 @@
 var chromeHandle = null;
 var registeredPrefPaneID = null;
 var pluginRootURI = "";
-var pluginID = "zotero-antigravity@antigravity.local";
+var pluginID = "zotero-antigravity@xenon.plugin";
 
 var PREF_PREFIX = "extensions.zotero.antigravity.";
 var PREF_KEYS = [
@@ -1113,7 +1113,7 @@ function install() {}
 function uninstall() {}
 
 function startup({ id, rootURI }) {
-  pluginID = id || "zotero-antigravity@antigravity.local";
+  pluginID = id || "zotero-antigravity@xenon.plugin";
   pluginRootURI = rootURI || "";
 
   // Register chrome://zotero-antigravity/ content and locale paths

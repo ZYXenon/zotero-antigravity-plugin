@@ -43,9 +43,10 @@ function createZipWithForwardSlashes(sourceFolder, outputZip) {
   if (fs.existsSync(outputZip)) {
     fs.unlinkSync(outputZip);
   }
-  // Use .NET ZipArchive via PowerShell and explicitly normalize entry names to `/`
-  // so Gecko/Zotero XPI loader works cleanly on all platforms.
-  const psScript = `
+  if (process.platform === "win32") {
+    // Use .NET ZipArchive via PowerShell and explicitly normalize entry names to `/`
+    // so Gecko/Zotero XPI loader works cleanly on all platforms.
+    const psScript = `
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -67,11 +68,40 @@ try {
   $zip.Dispose()
 }
 `;
-  execFileSync(
-    "powershell.exe",
-    ["-NoProfile", "-NonInteractive", "-Command", psScript],
-    { stdio: "inherit" }
-  );
+    execFileSync(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command", psScript],
+      { stdio: "inherit" }
+    );
+    return;
+  }
+
+  // macOS / Linux: prefer system `zip`, fall back to Python 3 stdlib `zipfile`
+  try {
+    execFileSync("zip", ["-r", "-X", "-q", outputZip, "."], {
+      cwd: sourceFolder,
+      stdio: "inherit",
+    });
+    return;
+  } catch (err) {
+    if (err?.code !== "ENOENT") {
+      throw err;
+    }
+  }
+
+  const pyScript = [
+    "import os, sys, zipfile",
+    "src, dst = sys.argv[1], sys.argv[2]",
+    "with zipfile.ZipFile(dst, 'w', compression=zipfile.ZIP_DEFLATED) as zf:",
+    "    for root, _, files in os.walk(src):",
+    "        for name in files:",
+    "            full = os.path.join(root, name)",
+    "            rel = os.path.relpath(full, src).replace(os.sep, '/')",
+    "            zf.write(full, rel)",
+  ].join("\n");
+  execFileSync("python3", ["-c", pyScript, sourceFolder, outputZip], {
+    stdio: "inherit",
+  });
 }
 
 async function main() {

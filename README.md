@@ -15,13 +15,14 @@
 - **离线 Markdown + LaTeX 数学公式渲染**：内置 `marked` 与 `katex`（含 `.woff2` 字体），无外网也能正常渲染公式与代码块。
 - **工作区绑定与 `AGENTS.md` 注入（v0.2.0）**：支持通过本地配置或插件设置绑定 `workspace`、`project`、`addDirs` 与 `AGENTS.md` 文件，让 `agy` 具备你的论文阅读规则与 Zotero 目录访问权限。
 - **模型快速切换（v0.2.0）**：输入框左下角内置 `agy` 模型下拉菜单（默认 `gemini-4-neon-high`），连接桥接后自动从 `/api/models` 加载可用模型列表。
+  > **提示**：目前插件默认使用 `gemini-4-neon-high`（`Gemini Neon (High)`）。如果你的 `agy` 账号暂无该模型或希望使用其他模型，请在输入框左下角下拉框切换，或在 `bridge/local.config.json`（`defaultModel`）与插件设置中自行修改。
 - **同篇论文多会话历史（v0.2.0）**：点击右上角 `🕒` 抽屉即可按论文新建、切换、删除多条历史对话，自动保留各条会话对应的 `agy` 会话 ID。
 
 ---
 
 ## 1. 安装 Zotero 插件（`.xpi`）
 
-克隆仓库后执行构建命令生成安装包 `plugin/dist/zotero-antigravity.xpi`：
+克隆仓库后执行构建命令生成安装包 `plugin/dist/zotero-antigravity.xpi`（支持 Windows / macOS / Linux）：
 
 ```powershell
 cd plugin
@@ -63,9 +64,10 @@ npm run build
    ```
    也支持通过环境变量覆盖：`AGY_DEFAULT_MODEL`、`AGY_WORKSPACE`、`AGY_PROJECT`、`AGY_ADD_DIRS`（分号分隔）、`AGY_AGENTS_FILE`。
 4. **启动本地桥接服务**：
-   双击仓库根目录的 `start-bridge.bat`（或在 PowerShell 运行 `.\start-bridge.ps1`）。
+   - Windows：双击仓库根目录的 `start-bridge.bat`（或在 PowerShell 运行 `.\start-bridge.ps1`）。
+   - macOS / Linux：运行 `./start-bridge.sh`（若无执行权限先执行 `chmod +x start-bridge.sh`）。
    默认监听：`http://127.0.0.1:23199`
-   如需将 `start-bridge.bat` 复制到其他目录运行，请设置环境变量 `ZOTERO_ANTIGRAVITY_HOME` 指向本仓库根目录。
+   如需将启动脚本复制到其他目录运行，请设置环境变量 `ZOTERO_ANTIGRAVITY_HOME` 指向本仓库根目录。
 5. **配置一键启动（可选）**：
    在 Zotero 插件 **⚙ 设置**（或 **编辑 → 设置 → Antigravity AI**）中填写 `脚本路径`（指向 `bridge/server.mjs` 的完整路径），即可在桥接未启动时点击「一键启动桥接」。
 6. 回到 Zotero 侧边栏，模式选择 **本地桥接 (agy)**，左上角指示灯变为绿色即可使用。

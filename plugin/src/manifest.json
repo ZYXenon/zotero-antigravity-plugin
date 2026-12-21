@@ -3,7 +3,7 @@
   "name": "Zotero Antigravity",
   "version": "0.2.0",
   "description": "Antigravity-style AI paper Q&A sidebar for Zotero 7–10 with switchable local agy bridge and direct API modes.",
-  "author": "Zotero Antigravity",
+  "author": "Xenon",
   "homepage_url": "https://example.com/zotero-antigravity",
   "icons": {
     "48": "content/icons/icon-48.png",
@@ -11,7 +11,7 @@
   },
   "applications": {
     "zotero": {
-      "id": "zotero-antigravity@antigravity.local",
+      "id": "zotero-antigravity@xenon.plugin",
       "update_url": "https://example.com/zotero-antigravity/updates.json",
       "strict_min_version": "6.999",
       "strict_max_version": "10.*"

@@ -2,7 +2,7 @@
 /**
  * Zotero Antigravity Local Bridge Server v0.2.0
  * Zero-dependency Node.js 20 HTTP + SSE server wrapping Antigravity CLI (`agy`)
- * with full Paper Reading project/workspace binding, AGENTS.md injection,
+ * with project/workspace binding, AGENTS.md injection,
  * model switching, and headless auto-approval for MCP/file tools.
  */
 
@@ -476,6 +476,7 @@ async function handleChat(req, res) {
       imagePaths,
       systemPrompt,
       agentsGuide,
+      projectName: project,
       isFirstTurn: !incomingConversationId,
     });
 

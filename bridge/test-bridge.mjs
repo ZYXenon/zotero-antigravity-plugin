@@ -114,12 +114,23 @@ async function runParserUnitTests() {
     },
     imagePaths: ["C:/tmp/img-1.png"],
     agentsGuide: "AGENTS_MARKER: use zotero MCP",
+    projectName: "Paper Reading",
     isFirstTurn: true,
   });
   assert.ok(firstPrompt.includes("Demo Paper"));
   assert.ok(firstPrompt.includes("ABCD1234"));
   assert.ok(firstPrompt.includes("AGENTS_MARKER"));
+  assert.ok(firstPrompt.includes("# Paper Reading 工作区规范（AGENTS.md）"));
   assert.ok(firstPrompt.includes("C:/tmp/img-1.png"));
+
+  const genericPrompt = buildAgyPrompt({
+    message: "解释一下",
+    agentsGuide: "AGENTS_MARKER: generic workspace",
+    projectName: "",
+    isFirstTurn: true,
+  });
+  assert.ok(genericPrompt.includes("# 工作区规范（AGENTS.md）"));
+  assert.ok(!genericPrompt.includes("Paper Reading"));
 
   console.log("[PASS] agy-parser unit tests (including real agy v1.6.1 schema + AGENTS.md)");
 }

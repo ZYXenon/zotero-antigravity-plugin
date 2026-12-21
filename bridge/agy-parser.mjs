@@ -301,7 +301,7 @@ export function formatPaperContext(paperContext) {
 
 /**
  * Build the prompt passed to `agy`.
- * - On the first turn, includes system instructions, Paper Reading AGENTS.md
+ * - On the first turn, includes system instructions, workspace AGENTS.md
  *   background (when provided), current paper metadata/context, and any saved image paths.
  * - On follow-up turns (resuming an existing `conversationId`), stays compact and only
  *   includes newly pasted images and optional updated page text.
@@ -312,6 +312,7 @@ export function buildAgyPrompt({
   imagePaths = [],
   systemPrompt = "",
   agentsGuide = "",
+  projectName = "",
   isFirstTurn = true,
 }) {
   const parts = [];
@@ -322,11 +323,14 @@ export function buildAgyPrompt({
 
     const cleanGuide = (agentsGuide || "").trim();
     if (cleanGuide) {
-      parts.push(
-        `# Paper Reading 工作区规范（AGENTS.md）\n${cleanGuide}\n\n` +
-          `说明：当前会话已在 \`Paper Reading\` 工作区启动，并启用了 \`zotero\` MCP 与 Zotero 文库目录访问权限。` +
-          `如果当前附带页面信息不足，请按上述规范优先通过 \`zotero\` MCP 低 Token 查阅目录、指定页码、批注或笔记。`
-      );
+      const cleanProject = String(projectName || "").trim();
+      const heading = cleanProject
+        ? `# ${cleanProject} 工作区规范（AGENTS.md）`
+        : `# 工作区规范（AGENTS.md）`;
+      const intro = cleanProject
+        ? `说明：当前会话已在 \`${cleanProject}\` 工作区启动，如已配置 \`zotero\` MCP 或 Zotero 文库附加目录，当附带页面信息不足时请优先按上述规范低 Token 查阅目录、指定页码、批注或笔记。`
+        : `说明：当前会话已加载工作区规范，如已配置 \`zotero\` MCP 或 Zotero 文库附加目录，当附带页面信息不足时请优先按上述规范低 Token 查阅目录、指定页码、批注或笔记。`;
+      parts.push(`${heading}\n${cleanGuide}\n\n${intro}`);
     }
 
     const ctxBlock = formatPaperContext(paperContext);
