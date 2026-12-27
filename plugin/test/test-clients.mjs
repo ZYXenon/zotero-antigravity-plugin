@@ -465,3 +465,61 @@ async function testGeminiPaperAgent() {
 
 await testOpenAIPaperAgent();
 await testGeminiPaperAgent();
+
+async function testQuotesAndBridgeReplay() {
+  // 1. formatMessageWithQuotes
+  assert.equal(ZAClients.formatMessageWithQuotes("普通问题", []), "普通问题");
+  assert.equal(
+    ZAClients.formatMessageWithQuotes("解释这段", [
+      { text: "line 1\nline 2", source: "PDF 第 3 页" },
+    ]),
+    "引用（PDF 第 3 页）：\n> line 1\n> line 2\n\n解释这段"
+  );
+  assert.equal(
+    ZAClients.formatMessageWithQuotes("", [
+      { text: "quote A", source: "AI 回答" },
+      { text: "quote B", source: "" },
+    ]),
+    "引用（AI 回答）：\n> quote A\n\n引用：\n> quote B"
+  );
+
+  // 2. streamChat bridge mode forwards priorMessages only when agyConversationId is null
+  const originalFetch = globalThis.fetch;
+  try {
+    const sentBodies = [];
+    globalThis.fetch = async (_, opts) => {
+      sentBodies.push(JSON.parse(opts.body));
+      return new Response(
+        'event: done\ndata: {"conversationId":"c-new","fullText":"ok"}\n\n',
+        { headers: { "Content-Type": "text/event-stream" } }
+      );
+    };
+
+    const prior = [
+      { role: "user", text: "q1" },
+      { role: "assistant", text: "a1" },
+    ];
+    await ZAClients.streamChat({
+      mode: "bridge",
+      prefs: { bridgeUrl: "http://127.0.0.1:23199" },
+      message: "edited q2",
+      agyConversationId: null,
+      priorMessages: prior,
+    });
+    assert.deepEqual(sentBodies[0].priorMessages, prior);
+
+    await ZAClients.streamChat({
+      mode: "bridge",
+      prefs: { bridgeUrl: "http://127.0.0.1:23199" },
+      message: "follow up q3",
+      agyConversationId: "existing-conv",
+      priorMessages: prior,
+    });
+    assert.equal(sentBodies[1].priorMessages, undefined);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  console.log("[PASS] formatMessageWithQuotes and bridge priorMessages forwarding tests");
+}
+
+await testQuotesAndBridgeReplay();

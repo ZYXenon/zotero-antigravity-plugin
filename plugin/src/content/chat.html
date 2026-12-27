@@ -186,9 +186,18 @@
     <!-- Message Thread -->
     <main id="za-messages" class="za-messages"></main>
 
+    <!-- Floating Selection Quote Popover -->
+    <div id="za-selection-popover" class="za-selection-popover hidden">
+      <button id="za-sel-quote-btn" type="button" class="za-sel-popover-btn za-sel-quote">❝ Quote</button>
+      <button id="za-sel-copy-btn" type="button" class="za-sel-popover-btn">复制</button>
+    </div>
+
     <!-- Composer Card -->
     <footer class="za-composer-wrap">
+      <div id="za-pdf-quote-bar" class="za-pdf-quote-bar hidden"></div>
+      <div id="za-queue-bar" class="za-queue-bar hidden"></div>
       <div id="za-composer-card" class="za-composer-card">
+        <div id="za-quote-strip" class="za-quote-strip hidden"></div>
         <div id="za-image-strip" class="za-image-strip hidden"></div>
         <textarea
           id="za-input"
@@ -209,18 +218,21 @@
             <select id="za-bridge-model-select" class="za-composer-model-select" title="切换 agy 旗舰模型" aria-label="选择 agy 模型"></select>
             <button id="za-model-badge" type="button" class="za-model-badge hidden" title="点击修改模型与连接设置">gemini-4-neon-high</button>
           </div>
-          <button id="za-send-btn" type="button" class="za-send-btn" title="发送 (Enter)" aria-label="发送">
-            <svg id="za-send-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-              <line x1="12" y1="19" x2="12" y2="5"/>
-              <polyline points="5 12 12 5 19 12"/>
-            </svg>
-            <svg id="za-stop-icon" class="hidden" viewBox="0 0 24 24" width="12" height="12" fill="currentColor">
-              <rect x="5" y="5" width="14" height="14" rx="2"/>
-            </svg>
-          </button>
+          <div class="za-composer-right">
+            <button id="za-queue-btn" type="button" class="za-queue-btn hidden" title="加入待发送队列 (Enter)">排队</button>
+            <button id="za-send-btn" type="button" class="za-send-btn" title="发送 (Enter)" aria-label="发送">
+              <svg id="za-send-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="12" y1="19" x2="12" y2="5"/>
+                <polyline points="5 12 12 5 19 12"/>
+              </svg>
+              <svg id="za-stop-icon" class="hidden" viewBox="0 0 24 24" width="12" height="12" fill="currentColor">
+                <rect x="5" y="5" width="14" height="14" rx="2"/>
+              </svg>
+            </button>
+          </div>
         </div>
       </div>
-      <div class="za-composer-hint">Enter 发送 · 可粘贴公式/图表截图</div>
+      <div class="za-composer-hint">Enter 发送 · 选中文字可 Quote · 可粘贴公式/图表截图</div>
     </footer>
   </div>
 

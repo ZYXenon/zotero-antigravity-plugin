@@ -299,10 +299,35 @@ export function formatPaperContext(paperContext) {
   return lines.join("\n").trim();
 }
 
+function formatPriorMessages(priorMessages, maxChars = 12000) {
+  if (!Array.isArray(priorMessages) || priorMessages.length === 0) return "";
+  const lines = [];
+  for (const m of priorMessages) {
+    if (!m || (m.role !== "user" && m.role !== "assistant")) continue;
+    const text = String(m.text || "").trim();
+    if (!text) continue;
+    const label = m.role === "user" ? "用户" : "助手";
+    const clipped = text.length > 3000 ? text.slice(0, 3000) + "\n…（单条内容已截断）" : text;
+    lines.push(`**${label}**：\n${clipped}`);
+  }
+  if (lines.length === 0) return "";
+  // Preserve most recent turns if total exceeds maxChars
+  const kept = [];
+  let used = 0;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const item = lines[i];
+    if (kept.length > 0 && used + item.length + 2 > maxChars) break;
+    kept.unshift(item);
+    used += item.length + 2;
+  }
+  return kept.join("\n\n");
+}
+
 /**
  * Build the prompt passed to `agy`.
  * - On the first turn, includes system instructions, workspace AGENTS.md
- *   background (when provided), current paper metadata/context, and any saved image paths.
+ *   background (when provided), optional priorMessages (for seamless rollback/edit replay),
+ *   current paper metadata/context, and any saved image paths.
  * - On follow-up turns (resuming an existing `conversationId`), stays compact and only
  *   includes newly pasted images and optional updated page text.
  */
@@ -313,6 +338,7 @@ export function buildAgyPrompt({
   systemPrompt = "",
   agentsGuide = "",
   projectName = "",
+  priorMessages = [],
   isFirstTurn = true,
 }) {
   const parts = [];
@@ -336,6 +362,15 @@ export function buildAgyPrompt({
     const ctxBlock = formatPaperContext(paperContext);
     if (ctxBlock) {
       parts.push(`# 当前论文上下文\n${ctxBlock}`);
+    }
+
+    const replayBlock = formatPriorMessages(priorMessages);
+    if (replayBlock) {
+      parts.push(
+        `# 此前已确认的对话历史\n` +
+          `（以下为之前保留的对话记录，用户已撤回或编辑了后续轮次，请在此基础上继续回答最新问题。）\n\n` +
+          replayBlock
+      );
     }
   } else if (paperContext && paperContext.pageText) {
     const pageLabel = paperContext.pageNumber

@@ -132,6 +132,27 @@ async function runParserUnitTests() {
   assert.ok(genericPrompt.includes("# 工作区规范（AGENTS.md）"));
   assert.ok(!genericPrompt.includes("Paper Reading"));
 
+  // Replay priorMessages only on first turn of a replayed conversation
+  const replayPrompt = buildAgyPrompt({
+    message: "编辑后的新问题",
+    priorMessages: [
+      { role: "user", text: "第一轮问题" },
+      { role: "assistant", text: "第一轮回答" },
+    ],
+    isFirstTurn: true,
+  });
+  assert.ok(replayPrompt.includes("# 此前已确认的对话历史"));
+  assert.ok(replayPrompt.includes("第一轮问题"));
+  assert.ok(replayPrompt.includes("第一轮回答"));
+
+  const followUpNoReplay = buildAgyPrompt({
+    message: "正常追问",
+    priorMessages: [{ role: "user", text: "不应重复出现" }],
+    isFirstTurn: false,
+  });
+  assert.ok(!followUpNoReplay.includes("# 此前已确认的对话历史"));
+  assert.ok(!followUpNoReplay.includes("不应重复出现"));
+
   console.log("[PASS] agy-parser unit tests (including real agy v1.6.1 schema + AGENTS.md)");
 }
 
@@ -213,7 +234,7 @@ if (promptContent.includes("__SLOW__")) {
     const okData = await okHealth.json();
     assert.equal(okData.agyAvailable, true);
     assert.equal(okData.agyVersion, "1.6.1-mock");
-    assert.equal(okData.bridgeVersion, "0.3.0");
+    assert.equal(okData.bridgeVersion, "0.4.0");
 
     const modelsResp = await fetch(`${baseUrl}/api/models`);
     const modelsData = await modelsResp.json();
@@ -291,6 +312,34 @@ if (promptContent.includes("__SLOW__")) {
     const convIdx = turn2Meta.args.indexOf("--conversation");
     assert.ok(convIdx >= 0 && turn2Meta.args[convIdx + 1] === "conv-mock-42");
     console.log("[PASS] /api/chat forwards --conversation on follow-up turn");
+
+    // 4.5 Replay turn without conversationId forwards priorMessages
+    const replayResp = await fetch(`${baseUrl}/api/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        message: "重发的问题",
+        workspace: workspaceDir,
+        project: "Paper Reading",
+        priorMessages: [
+          { role: "user", text: "保留的历史提问" },
+          { role: "assistant", text: "保留的历史回答" },
+        ],
+      }),
+    });
+    const replayEvents = await parseSseResponse(replayResp);
+    assert.ok(replayEvents.some((e) => e.event === "done"));
+    const replayMeta = JSON.parse(await fsp.readFile(metaLogPath, "utf8"));
+    assert.ok(!replayMeta.args.includes("--conversation"));
+    const replayPromptIdx = replayMeta.args.indexOf("-p");
+    const replayPromptArg = replayPromptIdx >= 0 ? replayMeta.args[replayPromptIdx + 1] : "";
+    const replayFileMatch = replayPromptArg.match(/文件\s+(.+?prompt\.md)\s+中/);
+    assert.ok(replayFileMatch, "Expected replay prompt to use prompt.md file");
+    const replayFileContent = await fsp.readFile(replayFileMatch[1], "utf8");
+    assert.ok(replayFileContent.includes("# 此前已确认的对话历史"));
+    assert.ok(replayFileContent.includes("保留的历史提问"));
+    assert.ok(replayFileContent.includes("保留的历史回答"));
+    console.log("[PASS] /api/chat replays priorMessages on rollback/edit turn");
 
     // 5. Abort handling
     const abortCtrl = new AbortController();

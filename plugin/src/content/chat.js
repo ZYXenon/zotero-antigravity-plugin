@@ -81,6 +81,13 @@
   const stopIcon = document.getElementById("za-stop-icon");
   const lightbox = document.getElementById("za-lightbox");
   const lightboxImg = document.getElementById("za-lightbox-img");
+  const selectionPopover = document.getElementById("za-selection-popover");
+  const selQuoteBtn = document.getElementById("za-sel-quote-btn");
+  const selCopyBtn = document.getElementById("za-sel-copy-btn");
+  const pdfQuoteBar = document.getElementById("za-pdf-quote-bar");
+  const queueBar = document.getElementById("za-queue-bar");
+  const quoteStrip = document.getElementById("za-quote-strip");
+  const queueBtn = document.getElementById("za-queue-btn");
 
   const settingInputs = {
     bridgeUrl: document.getElementById("set-bridgeUrl"),
@@ -108,6 +115,12 @@
   let currentSessionKey = "__general__";
   let currentPaperContext = null;
   let pendingImages = [];
+  let pendingQuotes = [];
+  let messageQueue = [];
+  let dismissedPdfSelection = "";
+  let lastPdfSelection = null;
+  let pdfPollTimer = null;
+  let currentSelectionQuote = null;
   let bridgeHealth = { online: false, agyAvailable: false };
   let activeAbortController = null;
   let isStreaming = false;
@@ -588,9 +601,339 @@
     lightbox.classList.remove("hidden");
   }
 
-  function renderUserMessage(msg) {
+  function formatDuration(ms) {
+    if (!Number.isFinite(ms) || ms < 0) return "";
+    const sec = ms / 1000;
+    return sec < 10 ? `${sec.toFixed(1)}s` : `${Math.round(sec)}s`;
+  }
+
+  function hasComposerContent() {
+    return Boolean(
+      inputEl.value.trim() || pendingImages.length > 0 || pendingQuotes.length > 0
+    );
+  }
+
+  function updateQueueButtonUI() {
+    if (!queueBtn) return;
+    const show = isStreaming && hasComposerContent();
+    queueBtn.classList.toggle("hidden", !show);
+  }
+
+  function hideSelectionPopover() {
+    currentSelectionQuote = null;
+    if (selectionPopover) {
+      selectionPopover.classList.add("hidden");
+    }
+  }
+
+  function addPendingQuote(quote) {
+    const cleanText = String(quote?.text || "").trim();
+    if (!cleanText) return;
+    const source = String(quote?.source || "").trim();
+    if (pendingQuotes.some((q) => q.text === cleanText && q.source === source)) {
+      return;
+    }
+    pendingQuotes.push({ text: cleanText.slice(0, 4000), source });
+    renderPendingQuotes();
+    updateQueueButtonUI();
+    inputEl.focus();
+  }
+
+  function renderPendingQuotes() {
+    if (!quoteStrip) return;
+    quoteStrip.innerHTML = "";
+    if (pendingQuotes.length === 0) {
+      quoteStrip.classList.add("hidden");
+      return;
+    }
+    quoteStrip.classList.remove("hidden");
+    pendingQuotes.forEach((q, idx) => {
+      const chip = document.createElement("div");
+      chip.className = "za-quote-chip";
+
+      const body = document.createElement("div");
+      body.className = "za-quote-chip-body";
+      if (q.source) {
+        const srcEl = document.createElement("div");
+        srcEl.className = "za-quote-chip-source";
+        srcEl.textContent = q.source;
+        body.appendChild(srcEl);
+      }
+      const txtEl = document.createElement("div");
+      txtEl.className = "za-quote-chip-text";
+      txtEl.textContent = q.text;
+      txtEl.title = q.text;
+      body.appendChild(txtEl);
+
+      const rm = document.createElement("button");
+      rm.type = "button";
+      rm.className = "za-quote-chip-remove";
+      rm.textContent = "×";
+      rm.title = "移除引用";
+      rm.addEventListener("click", (e) => {
+        e.stopPropagation();
+        pendingQuotes.splice(idx, 1);
+        renderPendingQuotes();
+        updateQueueButtonUI();
+      });
+
+      chip.appendChild(body);
+      chip.appendChild(rm);
+      quoteStrip.appendChild(chip);
+    });
+  }
+
+  function renderPdfQuoteBar() {
+    if (!pdfQuoteBar) return;
+    pdfQuoteBar.innerHTML = "";
+    const sel = lastPdfSelection;
+    if (
+      !sel ||
+      !sel.text ||
+      sel.text === dismissedPdfSelection ||
+      pendingQuotes.some((q) => q.text === sel.text)
+    ) {
+      pdfQuoteBar.classList.add("hidden");
+      return;
+    }
+    pdfQuoteBar.classList.remove("hidden");
+
+    const preview = sel.text.length > 42 ? sel.text.slice(0, 42) + "…" : sel.text;
+    const pageTag = sel.pageNumber ? ` (第 ${sel.pageNumber} 页)` : "";
+    const actionBtn = document.createElement("button");
+    actionBtn.type = "button";
+    actionBtn.className = "za-pdf-quote-action";
+    actionBtn.textContent = `❝ 引用 PDF 选中内容${pageTag} · "${preview}"`;
+    actionBtn.title = sel.text;
+    actionBtn.addEventListener("click", () => {
+      const source = sel.pageNumber ? `PDF 第 ${sel.pageNumber} 页` : "PDF 原文";
+      dismissedPdfSelection = sel.text;
+      addPendingQuote({ text: sel.text, source });
+      renderPdfQuoteBar();
+    });
+
+    const dismissBtn = document.createElement("button");
+    dismissBtn.type = "button";
+    dismissBtn.className = "za-pdf-quote-dismiss";
+    dismissBtn.textContent = "×";
+    dismissBtn.title = "忽略此次选中";
+    dismissBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      dismissedPdfSelection = sel.text;
+      renderPdfQuoteBar();
+    });
+
+    pdfQuoteBar.appendChild(actionBtn);
+    pdfQuoteBar.appendChild(dismissBtn);
+  }
+
+  async function pollPdfSelection() {
+    if (!host || typeof host.getPdfSelection !== "function") return;
+    if (document.visibilityState === "hidden") return;
+    try {
+      const sel = await host.getPdfSelection();
+      if (!sel || !sel.text) {
+        if (lastPdfSelection) {
+          lastPdfSelection = null;
+          renderPdfQuoteBar();
+        }
+        return;
+      }
+      if (
+        !lastPdfSelection ||
+        lastPdfSelection.text !== sel.text ||
+        lastPdfSelection.pageNumber !== sel.pageNumber
+      ) {
+        lastPdfSelection = sel;
+        renderPdfQuoteBar();
+      }
+    } catch {
+      // Ignore transient selection poll errors
+    }
+  }
+
+  function startPdfSelectionPolling() {
+    if (pdfPollTimer) clearInterval(pdfPollTimer);
+    pdfPollTimer = setInterval(pollPdfSelection, 950);
+    pollPdfSelection();
+  }
+
+  function renderQueueBar() {
+    if (!queueBar) return;
+    queueBar.innerHTML = "";
+    if (messageQueue.length === 0) {
+      queueBar.classList.add("hidden");
+      return;
+    }
+    queueBar.classList.remove("hidden");
+
+    const header = document.createElement("div");
+    header.className = "za-queue-header";
+    header.textContent = `待发送队列（${messageQueue.length}）· 当前回答结束后自动发送`;
+    queueBar.appendChild(header);
+
+    messageQueue.forEach((item, idx) => {
+      const row = document.createElement("div");
+      row.className = "za-queue-item";
+
+      const labelParts = [];
+      if (item.quotes?.length) labelParts.push(`[${item.quotes.length} 引用]`);
+      if (item.images?.length) labelParts.push(`[${item.images.length} 图]`);
+      if (item.text) labelParts.push(item.text);
+      const txt = document.createElement("div");
+      txt.className = "za-queue-item-text";
+      txt.textContent = labelParts.join(" ") || "（空消息）";
+      txt.title = txt.textContent;
+
+      const actions = document.createElement("div");
+      actions.className = "za-queue-item-actions";
+
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "za-msg-action-btn";
+      editBtn.textContent = "编辑";
+      editBtn.addEventListener("click", () => {
+        const [removed] = messageQueue.splice(idx, 1);
+        if (removed) {
+          inputEl.value = inputEl.value.trim()
+            ? `${removed.text}\n${inputEl.value}`
+            : removed.text;
+          if (Array.isArray(removed.images) && removed.images.length > 0) {
+            pendingImages.push(...removed.images);
+            renderPendingImages();
+          }
+          if (Array.isArray(removed.quotes) && removed.quotes.length > 0) {
+            pendingQuotes.push(...removed.quotes);
+            renderPendingQuotes();
+          }
+          autoGrowInput();
+          inputEl.focus();
+        }
+        renderQueueBar();
+        updateQueueButtonUI();
+      });
+
+      const rmBtn = document.createElement("button");
+      rmBtn.type = "button";
+      rmBtn.className = "za-msg-action-btn";
+      rmBtn.textContent = "×";
+      rmBtn.title = "取消排队";
+      rmBtn.addEventListener("click", () => {
+        messageQueue.splice(idx, 1);
+        renderQueueBar();
+      });
+
+      actions.appendChild(editBtn);
+      actions.appendChild(rmBtn);
+      row.appendChild(txt);
+      row.appendChild(actions);
+      queueBar.appendChild(row);
+    });
+  }
+
+  function enqueueComposerMessage() {
+    if (!hasComposerContent()) return;
+    messageQueue.push({
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      text: inputEl.value.trim(),
+      images: [...pendingImages],
+      quotes: [...pendingQuotes],
+    });
+    inputEl.value = "";
+    pendingImages = [];
+    pendingQuotes = [];
+    autoGrowInput();
+    renderPendingImages();
+    renderPendingQuotes();
+    renderQueueBar();
+    updateQueueButtonUI();
+  }
+
+  function flushNextQueuedMessage() {
+    if (isStreaming || messageQueue.length === 0) return;
+    const next = messageQueue.shift();
+    renderQueueBar();
+    if (!next) return;
+    sendMessage(next);
+  }
+
+  function rollbackFromUserIndex(userIdx, { restoreToComposer = false } = {}) {
+    if (isStreaming) return;
+    const sess = getSession(currentSessionKey);
+    if (!Array.isArray(sess.messages) || userIdx < 0 || userIdx >= sess.messages.length) {
+      return;
+    }
+    const targetMsg = sess.messages[userIdx];
+    if (!targetMsg || targetMsg.role !== "user") return;
+
+    sess.messages = sess.messages.slice(0, userIdx);
+    sess.agyConversationId = null;
+    sess.needsReplay = sess.messages.length > 0;
+    sess.title = sess.messages.length > 0 ? deriveThreadTitle(sess.messages) : "新对话";
+    sess.updatedAt = Date.now();
+    normalizePaperEntry(currentSessionKey).updatedAt = sess.updatedAt;
+    scheduleSaveSessions();
+
+    if (restoreToComposer) {
+      inputEl.value = targetMsg.text || "";
+      pendingImages = Array.isArray(targetMsg.images)
+        ? targetMsg.images
+            .filter((img) => img && !img.omitted && img.base64)
+            .map((img) => ({ ...img }))
+        : [];
+      pendingQuotes = Array.isArray(targetMsg.quotes)
+        ? targetMsg.quotes.map((q) => ({ ...q }))
+        : [];
+      renderPendingImages();
+      renderPendingQuotes();
+      autoGrowInput();
+      updateQueueButtonUI();
+    }
+
+    renderMessages();
+    if (historyDrawer && !historyDrawer.classList.contains("hidden")) {
+      renderHistoryDrawer();
+    }
+    if (restoreToComposer) {
+      inputEl.focus();
+    }
+  }
+
+  function findPrecedingUserIndex(assistantIdx) {
+    const sess = getSession(currentSessionKey);
+    for (let i = assistantIdx - 1; i >= 0; i--) {
+      if (sess.messages[i]?.role === "user") return i;
+    }
+    return -1;
+  }
+
+  function renderUserMessage(msg, idx = -1) {
+    const wrap = document.createElement("div");
+    wrap.className = "za-msg-user-wrap";
+
     const el = document.createElement("div");
     el.className = "za-msg-user";
+
+    if (Array.isArray(msg.quotes) && msg.quotes.length > 0) {
+      const qWrap = document.createElement("div");
+      qWrap.className = "za-msg-quotes";
+      for (const q of msg.quotes) {
+        const qItem = document.createElement("div");
+        qItem.className = "za-msg-quote-item";
+        if (q.source) {
+          const srcEl = document.createElement("div");
+          srcEl.className = "za-msg-quote-source";
+          srcEl.textContent = q.source;
+          qItem.appendChild(srcEl);
+        }
+        const tEl = document.createElement("div");
+        tEl.className = "za-msg-quote-text";
+        tEl.textContent = q.text || "";
+        qItem.appendChild(tEl);
+        qWrap.appendChild(qItem);
+      }
+      el.appendChild(qWrap);
+    }
 
     if (Array.isArray(msg.images) && msg.images.length > 0) {
       const imgWrap = document.createElement("div");
@@ -620,49 +963,140 @@
       txt.textContent = msg.text;
       el.appendChild(txt);
     }
-    return el;
+    wrap.appendChild(el);
+
+    if (idx >= 0) {
+      const actions = document.createElement("div");
+      actions.className = "za-user-actions";
+
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "za-msg-action-btn";
+      editBtn.textContent = "编辑重发";
+      editBtn.title = "撤回至此轮并编辑后重新发送";
+      editBtn.addEventListener("click", () => {
+        rollbackFromUserIndex(idx, { restoreToComposer: true });
+      });
+
+      const undoBtn = document.createElement("button");
+      undoBtn.type = "button";
+      undoBtn.className = "za-msg-action-btn";
+      undoBtn.textContent = "撤回";
+      undoBtn.title = "撤回此轮及后续对话";
+      undoBtn.addEventListener("click", () => {
+        rollbackFromUserIndex(idx, { restoreToComposer: false });
+      });
+
+      actions.appendChild(editBtn);
+      actions.appendChild(undoBtn);
+      wrap.appendChild(actions);
+    }
+
+    return wrap;
   }
 
-  function renderThoughtSection(thoughtText, tools, openByDefault = false) {
+  function updateThoughtBox(
+    detailsEl,
+    thoughtText,
+    tools,
+    { live = false, durationMs = null, currentStep = "" } = {}
+  ) {
     const hasThought = Boolean(thoughtText && thoughtText.trim());
     const hasTools = Array.isArray(tools) && tools.length > 0;
-    if (!hasThought && !hasTools) return null;
+    const summaryEl = detailsEl.querySelector(":scope > summary");
+    const contentEl = detailsEl.querySelector(":scope > .za-thought-content");
+
+    detailsEl.classList.toggle("live", live);
+    if (summaryEl) {
+      summaryEl.innerHTML = "";
+      if (live) {
+        const dot = document.createElement("span");
+        dot.className = "za-thought-dot";
+        summaryEl.appendChild(dot);
+      }
+      const txt = document.createElement("span");
+      txt.className = "za-thought-summary-text";
+      const durStr = Number.isFinite(durationMs) ? formatDuration(durationMs) : "";
+      if (live) {
+        const stepPart = currentStep
+          ? `正在执行: ${currentStep}`
+          : "思考中";
+        const countPart = hasTools ? ` · 已完成 ${tools.length} 步` : "";
+        txt.textContent = `${stepPart}${durStr ? " · " + durStr : ""}${countPart}`;
+      } else {
+        const head = durStr ? `思考了 ${durStr}` : "思考与步骤";
+        const countPart = hasTools ? ` · ${tools.length} 个步骤` : "";
+        txt.textContent = `${head}${countPart}`;
+      }
+      summaryEl.appendChild(txt);
+    }
+
+    if (contentEl) {
+      contentEl.innerHTML = "";
+      if (hasTools) {
+        const list = document.createElement("div");
+        list.className = "za-step-list";
+        tools.forEach((t, i) => {
+          const item = document.createElement("div");
+          const isLastActive = live && i === tools.length - 1;
+          item.className = isLastActive ? "za-step-item active" : "za-step-item";
+          const icon = document.createElement("span");
+          icon.className = "za-step-icon";
+          icon.textContent = isLastActive ? "●" : "✓";
+          const label = document.createElement("span");
+          label.textContent = t;
+          item.appendChild(icon);
+          item.appendChild(label);
+          list.appendChild(item);
+        });
+        contentEl.appendChild(list);
+      }
+      if (hasThought) {
+        const tNode = document.createElement("div");
+        tNode.className = "za-thought-raw";
+        tNode.textContent = thoughtText;
+        contentEl.appendChild(tNode);
+      }
+    }
+  }
+
+  function renderThoughtSection(
+    thoughtText,
+    tools,
+    optionsOrOpen = false
+  ) {
+    const opts =
+      typeof optionsOrOpen === "boolean"
+        ? { open: optionsOrOpen }
+        : optionsOrOpen || {};
+    const hasThought = Boolean(thoughtText && thoughtText.trim());
+    const hasTools = Array.isArray(tools) && tools.length > 0;
+    if (!hasThought && !hasTools && !opts.live) return null;
 
     const details = document.createElement("details");
     details.className = "za-thought-box";
-    if (openByDefault) details.open = true;
+    if (opts.open) details.open = true;
 
     const summary = document.createElement("summary");
-    const toolCount = hasTools ? ` · ${tools.length} 个步骤` : "";
-    summary.textContent = `思考与步骤${toolCount}`;
     details.appendChild(summary);
 
     const body = document.createElement("div");
     body.className = "za-thought-content";
-    if (hasTools) {
-      const toolWrap = document.createElement("div");
-      for (const t of tools) {
-        const pill = document.createElement("span");
-        pill.className = "za-tool-pill";
-        pill.textContent = t;
-        toolWrap.appendChild(pill);
-      }
-      body.appendChild(toolWrap);
-    }
-    if (hasThought) {
-      const tNode = document.createElement("div");
-      tNode.textContent = thoughtText;
-      body.appendChild(tNode);
-    }
     details.appendChild(body);
+
+    updateThoughtBox(details, thoughtText, tools, opts);
     return details;
   }
 
-  function renderAssistantMessage(msg) {
+  function renderAssistantMessage(msg, idx = -1) {
     const el = document.createElement("div");
     el.className = "za-msg-assistant";
 
-    const thoughtEl = renderThoughtSection(msg.thought, msg.tools, false);
+    const thoughtEl = renderThoughtSection(msg.thought, msg.tools, {
+      open: false,
+      live: false,
+      durationMs: msg.thoughtDurationMs ?? null,
+    });
     if (thoughtEl) el.appendChild(thoughtEl);
 
     const md = document.createElement("div");
@@ -675,20 +1109,56 @@
     }
     el.appendChild(md);
 
-    if (msg.text && !msg.error) {
+    const showActions = (msg.text && !msg.error) || msg.interrupted;
+    if (showActions) {
       const actions = document.createElement("div");
       actions.className = "za-msg-actions";
-      const copyBtn = document.createElement("button");
-      copyBtn.type = "button";
-      copyBtn.className = "za-msg-action-btn";
-      copyBtn.textContent = "复制回答";
-      copyBtn.addEventListener("click", () => {
-        copyText(msg.text).then(() => {
-          copyBtn.textContent = "已复制";
-          setTimeout(() => (copyBtn.textContent = "复制回答"), 1400);
+
+      if (msg.interrupted) {
+        const badge = document.createElement("span");
+        badge.className = "za-interrupted-badge";
+        badge.textContent = "已中断";
+        actions.appendChild(badge);
+      }
+
+      if (msg.text && !msg.error) {
+        const copyBtn = document.createElement("button");
+        copyBtn.type = "button";
+        copyBtn.className = "za-msg-action-btn";
+        copyBtn.textContent = "复制为 Markdown";
+        copyBtn.addEventListener("click", () => {
+          copyText(msg.text).then(() => {
+            copyBtn.textContent = "已复制";
+            setTimeout(() => (copyBtn.textContent = "复制为 Markdown"), 1400);
+          });
         });
-      });
-      actions.appendChild(copyBtn);
+        actions.appendChild(copyBtn);
+      }
+
+      if (msg.interrupted && idx >= 0) {
+        const prevUserIdx = findPrecedingUserIndex(idx);
+        if (prevUserIdx >= 0) {
+          const editBtn = document.createElement("button");
+          editBtn.type = "button";
+          editBtn.className = "za-msg-action-btn";
+          editBtn.textContent = "编辑重发";
+          editBtn.addEventListener("click", () => {
+            rollbackFromUserIndex(prevUserIdx, { restoreToComposer: true });
+          });
+
+          const undoBtn = document.createElement("button");
+          undoBtn.type = "button";
+          undoBtn.className = "za-msg-action-btn";
+          undoBtn.textContent = "撤回本轮";
+          undoBtn.addEventListener("click", () => {
+            rollbackFromUserIndex(prevUserIdx, { restoreToComposer: false });
+          });
+
+          actions.appendChild(editBtn);
+          actions.appendChild(undoBtn);
+        }
+      }
+
       if (msg.mode) {
         const tag = document.createElement("span");
         tag.textContent =
@@ -772,13 +1242,13 @@
       messagesEl.appendChild(renderEmptyState());
       return;
     }
-    for (const msg of sess.messages) {
+    sess.messages.forEach((msg, idx) => {
       if (msg.role === "user") {
-        messagesEl.appendChild(renderUserMessage(msg));
+        messagesEl.appendChild(renderUserMessage(msg, idx));
       } else {
-        messagesEl.appendChild(renderAssistantMessage(msg));
+        messagesEl.appendChild(renderAssistantMessage(msg, idx));
       }
-    }
+    });
     scrollToBottom(true);
   }
 
@@ -807,6 +1277,7 @@
         e.stopPropagation();
         pendingImages.splice(idx, 1);
         renderPendingImages();
+        updateQueueButtonUI();
       });
 
       chip.appendChild(el);
@@ -828,6 +1299,7 @@
         base64,
       });
       renderPendingImages();
+      updateQueueButtonUI();
     };
     reader.readAsDataURL(file);
   }
@@ -843,17 +1315,24 @@
     sendIcon.classList.toggle("hidden", streaming);
     stopIcon.classList.toggle("hidden", !streaming);
     sendBtn.title = streaming ? "停止生成" : "发送 (Enter)";
+    updateQueueButtonUI();
   }
 
-  async function sendMessage() {
-    if (isStreaming) {
+  async function sendMessage(queuedItem = null) {
+    if (!queuedItem && isStreaming) {
       if (activeAbortController) activeAbortController.abort();
       return;
     }
 
-    const text = inputEl.value.trim();
-    const imagesToSend = [...pendingImages];
-    if (!text && imagesToSend.length === 0) return;
+    const fromQueue = Boolean(queuedItem);
+    const text = fromQueue ? String(queuedItem.text || "").trim() : inputEl.value.trim();
+    const imagesToSend = fromQueue
+      ? Array.isArray(queuedItem.images) ? [...queuedItem.images] : []
+      : [...pendingImages];
+    const quotesToSend = fromQueue
+      ? Array.isArray(queuedItem.quotes) ? [...queuedItem.quotes] : []
+      : [...pendingQuotes];
+    if (!text && imagesToSend.length === 0 && quotesToSend.length === 0) return;
 
     const requestPrefs = { ...prefs };
     const activeMode = requestPrefs.mode || "bridge";
@@ -883,17 +1362,24 @@
       paperEntry.title = currentPaperContext.title;
     }
 
-    const historySnapshot = sess.messages.map((msg) =>
-      activeMode === "openai" && msg.fileContext && msg.fileEndpoint === endpoint
-        ? { ...msg, text: msg.text + "\n\n" + msg.fileContext }
-        : msg
-    );
+    const historySnapshot = sess.messages.map((msg) => {
+      let msgText = msg.role === "user" && Array.isArray(msg.quotes) && msg.quotes.length > 0
+        ? window.ZAClients.formatMessageWithQuotes(msg.text, msg.quotes)
+        : msg.text;
+      if (activeMode === "openai" && msg.fileContext && msg.fileEndpoint === endpoint) {
+        msgText = msgText + "\n\n" + msg.fileContext;
+      }
+      return msgText === msg.text ? msg : { ...msg, text: msgText };
+    });
+
     const userMsg = {
       role: "user",
       text,
       images: imagesToSend,
+      quotes: quotesToSend,
       timestamp: Date.now(),
     };
+    const userMsgIdx = sess.messages.length;
     sess.messages.push(userMsg);
     if (!sess.title || sess.title === "新对话") {
       sess.title = deriveThreadTitle(sess.messages);
@@ -901,19 +1387,22 @@
     sess.updatedAt = Date.now();
     paperEntry.updatedAt = sess.updatedAt;
 
-    // Clear composer
-    inputEl.value = "";
-    autoGrowInput();
-    pendingImages = [];
-    renderPendingImages();
+    if (!fromQueue) {
+      inputEl.value = "";
+      autoGrowInput();
+      pendingImages = [];
+      pendingQuotes = [];
+      renderPendingImages();
+      renderPendingQuotes();
+    }
 
     // Remove empty state if present
     const emptyEl = messagesEl.querySelector(".za-empty");
     if (emptyEl) emptyEl.remove();
 
-    messagesEl.appendChild(renderUserMessage(userMsg));
+    messagesEl.appendChild(renderUserMessage(userMsg, userMsgIdx));
 
-    // Create streaming assistant placeholder DOM
+    // Create streaming assistant placeholder DOM with live progress card
     const assistantWrap = document.createElement("div");
     assistantWrap.className = "za-msg-assistant";
     const thoughtContainer = document.createElement("div");
@@ -929,12 +1418,66 @@
     let streamedThought = "";
     const streamedTools = [];
     let renderScheduled = false;
+    const thinkStartMs = Date.now();
+    let thoughtDurationMs = null;
+    let userToggledThought = false;
+    let thoughtCollapsedOnAnswer = false;
+    let thoughtDetailsEl = renderThoughtSection("", [], {
+      live: true,
+      durationMs: 0,
+      currentStep: "",
+      open: false,
+    });
+    if (thoughtDetailsEl) {
+      thoughtDetailsEl.addEventListener("toggle", () => {
+        if (thoughtDetailsEl.dataset.programmatic === "1") {
+          thoughtDetailsEl.dataset.programmatic = "";
+          return;
+        }
+        userToggledThought = true;
+      });
+      thoughtContainer.appendChild(thoughtDetailsEl);
+    }
+
+    let elapsedTimer = setInterval(() => {
+      if (streamedText || !thoughtDetailsEl) return;
+      const latestStep = streamedTools.length > 0 ? streamedTools[streamedTools.length - 1] : "";
+      updateThoughtBox(thoughtDetailsEl, streamedThought, streamedTools, {
+        live: true,
+        durationMs: Date.now() - thinkStartMs,
+        currentStep: latestStep,
+      });
+    }, 200);
+
+    const stopElapsedTimer = () => {
+      if (elapsedTimer) {
+        clearInterval(elapsedTimer);
+        elapsedTimer = null;
+      }
+    };
 
     const flushAssistantDOM = () => {
       renderScheduled = false;
-      thoughtContainer.innerHTML = "";
-      const tEl = renderThoughtSection(streamedThought, streamedTools, !streamedText);
-      if (tEl) thoughtContainer.appendChild(tEl);
+      const hasAnswer = Boolean(streamedText);
+      if (hasAnswer && thoughtDurationMs === null) {
+        thoughtDurationMs = Date.now() - thinkStartMs;
+        stopElapsedTimer();
+      }
+      if (thoughtDetailsEl) {
+        const latestStep = streamedTools.length > 0 ? streamedTools[streamedTools.length - 1] : "";
+        if (hasAnswer && !thoughtCollapsedOnAnswer && !userToggledThought) {
+          thoughtCollapsedOnAnswer = true;
+          if (thoughtDetailsEl.open) {
+            thoughtDetailsEl.dataset.programmatic = "1";
+            thoughtDetailsEl.open = false;
+          }
+        }
+        updateThoughtBox(thoughtDetailsEl, streamedThought, streamedTools, {
+          live: !hasAnswer,
+          durationMs: hasAnswer ? thoughtDurationMs : Date.now() - thinkStartMs,
+          currentStep: hasAnswer ? "" : latestStep,
+        });
+      }
 
       if (streamedText) {
         mdEl.innerHTML = renderMarkdownMath(streamedText);
@@ -951,7 +1494,15 @@
 
     activeAbortController = new AbortController();
     setStreamingUI(true);
-
+    let completedNormally = false;
+    const outgoingMessage = window.ZAClients.formatMessageWithQuotes(text, quotesToSend);
+    const shouldReplayBridge =
+      activeMode === "bridge" && Boolean(sess.needsReplay) && !sess.agyConversationId;
+    const priorMessages = shouldReplayBridge
+      ? historySnapshot
+          .filter((m) => m && (m.role === "user" || m.role === "assistant") && m.text)
+          .map((m) => ({ role: m.role, text: m.text }))
+      : [];
 
     try {
       let agentsGuide = "";
@@ -970,9 +1521,10 @@
         mode: activeMode,
         prefs: requestPrefs,
         history: historySnapshot,
-        message: text,
+        message: outgoingMessage,
         paperTools: host?.paperTools || null,
         agentsGuide,
+        priorMessages,
         readLocalFile: host?.readReferencedFiles ? async path => {
           if (!window.ZAClients.isUserFilePath(path, userTurns)) {
             throw new Error("只能读取用户在此对话中明确给出完整路径的 PDF 或文本文件。");
@@ -1002,8 +1554,16 @@
         },
       });
 
+      stopElapsedTimer();
+      if (thoughtDurationMs === null) {
+        thoughtDurationMs = Date.now() - thinkStartMs;
+      }
+
       if (result.conversationId) {
         sess.agyConversationId = result.conversationId;
+      }
+      if (shouldReplayBridge) {
+        sess.needsReplay = false;
       }
 
       const finalMsg = {
@@ -1011,10 +1571,12 @@
         text: streamedText || result.fullText || "",
         thought: streamedThought,
         tools: streamedTools,
+        thoughtDurationMs,
         mode: activeMode,
         model: activeMode === "bridge" ? (requestPrefs.bridgeModel || DEFAULT_BRIDGE_MODEL) : "",
         timestamp: Date.now(),
       };
+      const assistantIdx = sess.messages.length;
       sess.messages.push(finalMsg);
       sess.updatedAt = Date.now();
       normalizePaperEntry(currentSessionKey).updatedAt = sess.updatedAt;
@@ -1023,30 +1585,54 @@
         renderHistoryDrawer();
       }
 
-      // Replace placeholder with final message element (includes copy button)
-      assistantWrap.replaceWith(renderAssistantMessage(finalMsg));
+      assistantWrap.replaceWith(renderAssistantMessage(finalMsg, assistantIdx));
       scrollToBottom(false);
 
       if (activeMode === "bridge") {
         bridgeHealth = { ...bridgeHealth, online: true, agyAvailable: true };
         updateStatusUI();
       }
+      completedNormally = true;
     } catch (err) {
+      stopElapsedTimer();
+      if (thoughtDurationMs === null) {
+        thoughtDurationMs = Date.now() - thinkStartMs;
+      }
       if (err?.name === "AbortError") {
         if (streamedText) {
           const stoppedMsg = {
             role: "assistant",
-            text: streamedText + "\n\n*(已停止生成)*",
+            text: streamedText,
+            interrupted: true,
             thought: streamedThought,
             tools: streamedTools,
+            thoughtDurationMs,
             mode: activeMode,
+            model: activeMode === "bridge" ? (requestPrefs.bridgeModel || DEFAULT_BRIDGE_MODEL) : "",
             timestamp: Date.now(),
           };
+          const assistantIdx = sess.messages.length;
           sess.messages.push(stoppedMsg);
           scheduleSaveSessions();
-          assistantWrap.replaceWith(renderAssistantMessage(stoppedMsg));
+          assistantWrap.replaceWith(renderAssistantMessage(stoppedMsg, assistantIdx));
         } else {
+          // Aborted before any answer text arrived: withdraw turn & restore to composer
           assistantWrap.remove();
+          sess.messages.pop();
+          if (activeMode === "bridge") {
+            sess.agyConversationId = null;
+            sess.needsReplay = sess.messages.length > 0;
+          }
+          sess.title = sess.messages.length > 0 ? deriveThreadTitle(sess.messages) : "新对话";
+          scheduleSaveSessions();
+          inputEl.value = text;
+          pendingImages = [...imagesToSend];
+          pendingQuotes = [...quotesToSend];
+          renderPendingImages();
+          renderPendingQuotes();
+          autoGrowInput();
+          renderMessages();
+          inputEl.focus();
         }
       } else {
         const errMsg = {
@@ -1054,21 +1640,27 @@
           text: "",
           thought: streamedThought,
           tools: streamedTools,
+          thoughtDurationMs,
           error: err?.message || String(err),
           mode: activeMode,
           timestamp: Date.now(),
         };
+        const assistantIdx = sess.messages.length;
         sess.messages.push(errMsg);
         scheduleSaveSessions();
-        assistantWrap.replaceWith(renderAssistantMessage(errMsg));
+        assistantWrap.replaceWith(renderAssistantMessage(errMsg, assistantIdx));
         if (activeMode === "bridge") {
           refreshBridgeHealth();
         }
       }
       scrollToBottom(true);
     } finally {
+      stopElapsedTimer();
       activeAbortController = null;
       setStreamingUI(false);
+      if (completedNormally && messageQueue.length > 0) {
+        setTimeout(() => flushNextQueuedMessage(), 80);
+      }
     }
   }
 
@@ -1115,6 +1707,7 @@
     if (prefs.mode === "bridge") {
       refreshBridgeHealth();
     }
+    startPdfSelectionPolling();
   });
 
   contextModeSelect.addEventListener("change", async () => {
@@ -1299,13 +1892,108 @@
     fileInput.value = "";
   });
 
-  inputEl.addEventListener("input", autoGrowInput);
+  inputEl.addEventListener("input", () => {
+    autoGrowInput();
+    updateQueueButtonUI();
+  });
   inputEl.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
-      sendMessage();
+      if (isStreaming) {
+        if (hasComposerContent()) {
+          enqueueComposerMessage();
+        }
+      } else {
+        sendMessage();
+      }
     }
   });
+
+  if (queueBtn) {
+    queueBtn.addEventListener("click", enqueueComposerMessage);
+  }
+
+  // Floating selection Quote popover inside chat thread
+  messagesEl.addEventListener("mouseup", () => {
+    setTimeout(() => {
+      const sel = window.getSelection();
+      const selectedText = sel ? sel.toString().trim() : "";
+      if (!selectedText || !sel || sel.rangeCount === 0) {
+        hideSelectionPopover();
+        return;
+      }
+      const range = sel.getRangeAt(0);
+      const container = range.commonAncestorContainer;
+      const anchorEl =
+        container.nodeType === 1 ? container : container.parentElement;
+      if (!anchorEl || !messagesEl.contains(anchorEl)) {
+        hideSelectionPopover();
+        return;
+      }
+      const assistantEl = anchorEl.closest(".za-msg-assistant");
+      const userEl = anchorEl.closest(".za-msg-user");
+      if (!assistantEl && !userEl) {
+        hideSelectionPopover();
+        return;
+      }
+      const rect = range.getBoundingClientRect();
+      if (!rect || (rect.width === 0 && rect.height === 0)) {
+        hideSelectionPopover();
+        return;
+      }
+      currentSelectionQuote = {
+        text: selectedText.slice(0, 4000),
+        source: assistantEl ? "AI 回答" : "历史消息",
+      };
+      if (selectionPopover) {
+        selectionPopover.classList.remove("hidden");
+        const popW = selectionPopover.offsetWidth || 120;
+        const popH = selectionPopover.offsetHeight || 28;
+        const left = Math.max(
+          8,
+          Math.min(window.innerWidth - popW - 8, rect.left + rect.width / 2 - popW / 2)
+        );
+        const top = Math.max(8, rect.top - popH - 6);
+        selectionPopover.style.left = `${left}px`;
+        selectionPopover.style.top = `${top}px`;
+      }
+    }, 10);
+  });
+
+  messagesEl.addEventListener("scroll", hideSelectionPopover, { passive: true });
+  document.addEventListener("mousedown", (e) => {
+    if (selectionPopover && !selectionPopover.contains(e.target)) {
+      hideSelectionPopover();
+    }
+  });
+
+  if (selQuoteBtn) {
+    selQuoteBtn.addEventListener("mousedown", (e) => e.preventDefault());
+    selQuoteBtn.addEventListener("click", () => {
+      if (currentSelectionQuote) {
+        addPendingQuote(currentSelectionQuote);
+      }
+      try {
+        window.getSelection()?.removeAllRanges();
+      } catch {
+        // Ignore
+      }
+      hideSelectionPopover();
+    });
+  }
+
+  if (selCopyBtn) {
+    selCopyBtn.addEventListener("mousedown", (e) => e.preventDefault());
+    selCopyBtn.addEventListener("click", () => {
+      if (currentSelectionQuote?.text) {
+        copyText(currentSelectionQuote.text);
+      }
+      hideSelectionPopover();
+    });
+  }
+
+  window.addEventListener("focus", pollPdfSelection);
+  composerCard.addEventListener("mouseenter", pollPdfSelection);
 
   // Clipboard paste for formula / figure screenshots (normal text paste untouched!)
   inputEl.addEventListener("paste", (e) => {
@@ -1343,7 +2031,7 @@
     }
   });
 
-  sendBtn.addEventListener("click", sendMessage);
+  sendBtn.addEventListener("click", () => sendMessage());
 
   lightbox.addEventListener("click", () => {
     lightbox.classList.add("hidden");
@@ -1361,6 +2049,7 @@
     if (prefs.mode === "bridge") {
       refreshBridgeHealth();
     }
+    startPdfSelectionPolling();
   }
 
   function resolveHost() {

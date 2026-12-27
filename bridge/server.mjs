@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Zotero Antigravity Local Bridge Server v0.3.0
+ * Zotero Antigravity Local Bridge Server v0.4.0
  * Zero-dependency Node.js 20 HTTP + SSE server wrapping Antigravity CLI (`agy`)
  * with project/workspace binding, AGENTS.md injection,
  * model switching, and headless auto-approval for MCP/file tools.
@@ -16,7 +16,7 @@ import { spawn, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { buildAgyPrompt, parseAgyStreamLine } from "./agy-parser.mjs";
 
-const BRIDGE_VERSION = "0.3.0";
+const BRIDGE_VERSION = "0.4.0";
 const HOST = process.env.HOST || "127.0.0.1";
 const PORT = Number.parseInt(process.env.PORT || "23199", 10);
 const MAX_BODY_BYTES = 25 * 1024 * 1024; // 25 MB for pasted screenshots
@@ -461,6 +461,9 @@ async function handleChat(req, res) {
       ? body.agentsFile.trim()
       : DEFAULT_AGENTS_FILE;
   const autoApprove = body.autoApprove !== false;
+  const priorMessages = Array.isArray(body.priorMessages)
+    ? body.priorMessages
+    : [];
 
   const reqId = `${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
   const reqDir = path.join(UPLOAD_ROOT, reqId);
@@ -477,6 +480,7 @@ async function handleChat(req, res) {
       systemPrompt,
       agentsGuide,
       projectName: project,
+      priorMessages: !incomingConversationId ? priorMessages : [],
       isFirstTurn: !incomingConversationId,
     });
 

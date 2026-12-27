@@ -139,6 +139,21 @@ function sanitizeMessages(msgs) {
     if (m.error) {
       copy.error = String(m.error);
     }
+    if (m.interrupted) {
+      copy.interrupted = true;
+    }
+    if (Number.isFinite(m.thoughtDurationMs) && m.thoughtDurationMs >= 0) {
+      copy.thoughtDurationMs = Math.round(m.thoughtDurationMs);
+    }
+    if (Array.isArray(m.quotes) && m.quotes.length > 0) {
+      copy.quotes = m.quotes
+        .filter((q) => q && typeof q.text === "string" && q.text.trim())
+        .slice(0, 10)
+        .map((q) => ({
+          text: q.text.trim().slice(0, 4000),
+          source: String(q.source || "").trim().slice(0, 120),
+        }));
+    }
     if (Array.isArray(m.images) && m.images.length > 0) {
       copy.images = m.images
         .filter((img) => img && typeof img.base64 === "string")
@@ -178,6 +193,7 @@ function sanitizeSessionsForStorage(data) {
           id: String(t.id),
           title: String(t.title || "新对话"),
           agyConversationId: t.agyConversationId || null,
+          needsReplay: Boolean(t.needsReplay),
           createdAt: t.createdAt || t.updatedAt || Date.now(),
           updatedAt: t.updatedAt || Date.now(),
           messages: sanitizeMessages(t.messages),
@@ -1180,11 +1196,44 @@ async function readReferencedFiles(paths) {
   return sections.join("\n\n");
 }
 
+async function getPdfSelection(hintItem, win) {
+  try {
+    const { pdfAttachment } = await resolveBibItemAndPdf(hintItem);
+    const info = findActivePdfReader(win, pdfAttachment);
+    const reader = info.reader;
+    if (!reader) return null;
+    const internal = reader._internalReader || reader;
+    const candidateWins = [
+      reader._iframeWindow,
+      internal?._iframeWindow,
+      internal?._primaryView?._iframeWindow,
+    ].filter(Boolean);
+    for (const w of candidateWins) {
+      try {
+        const raw = w.getSelection ? w.getSelection().toString() : "";
+        const cleaned = String(raw || "").replace(/\s+/g, " ").trim();
+        if (cleaned.length >= 2) {
+          return {
+            text: cleaned.slice(0, 4000),
+            pageNumber: info.pageNumber || null,
+          };
+        }
+      } catch {
+        // Ignore cross-window selection read errors
+      }
+    }
+  } catch {
+    // Ignore
+  }
+  return null;
+}
+
 function createHostBridge(win, getItem) {
   return {
     getPrefs,
     readReferencedFiles,
     readAgentsGuide,
+    getPdfSelection: () => getPdfSelection(getItem(), win),
     paperTools: {
       getOutline: () => getPaperOutline(getItem(), win),
       readPages: (startPage, endPage) =>

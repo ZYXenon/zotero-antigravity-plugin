@@ -675,6 +675,27 @@
     }
   }
 
+  function formatMessageWithQuotes(message, quotes) {
+    const cleanMsg = String(message || "").trim();
+    if (!Array.isArray(quotes) || quotes.length === 0) {
+      return cleanMsg;
+    }
+    const blocks = [];
+    for (const q of quotes) {
+      const text = String(q?.text || "").trim();
+      if (!text) continue;
+      const source = String(q?.source || "").trim();
+      const label = source ? `引用（${source}）：` : "引用：";
+      const quoted = text
+        .split(/\r?\n/)
+        .map((line) => `> ${line}`)
+        .join("\n");
+      blocks.push(`${label}\n${quoted}`);
+    }
+    if (blocks.length === 0) return cleanMsg;
+    return cleanMsg ? `${blocks.join("\n\n")}\n\n${cleanMsg}` : blocks.join("\n\n");
+  }
+
   /**
    * Unified streaming chat function.
    */
@@ -686,6 +707,7 @@
     images = [],
     paperContext = null,
     agyConversationId = null,
+    priorMessages = [],
     signal,
     onMeta,
     readLocalFile,
@@ -715,6 +737,10 @@
             name: img.name || "screenshot.png",
           })),
           conversationId: agyConversationId || null,
+          priorMessages:
+            !agyConversationId && Array.isArray(priorMessages) && priorMessages.length > 0
+              ? priorMessages
+              : undefined,
           model: prefs?.bridgeModel || "gemini-4-neon-high",
           project: prefs?.bridgeProject || "",
           workspace: prefs?.bridgeWorkspace || "",
@@ -985,6 +1011,7 @@
   return {
     DEFAULT_SYSTEM_PROMPT,
     formatPaperContextText,
+    formatMessageWithQuotes,
     buildGeminiRequest,
     parseGeminiSseData,
     buildOpenAIRequest,

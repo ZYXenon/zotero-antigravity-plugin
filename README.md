@@ -24,6 +24,7 @@
   > **提示**：目前插件默认使用 `gemini-4-neon-high`（`Gemini Neon (High)`）。如果你的 `agy` 账号暂无该模型或希望使用其他模型，请在输入框左下角下拉框切换，或在 `bridge/local.config.json`（`defaultModel`）与插件设置中自行修改。
 - **同篇论文多会话历史（v0.2.0）**：点击右上角 `🕒` 抽屉即可按论文新建、切换、删除多条历史对话，自动保留各条会话对应的 `agy` 会话 ID。
 - **直连 API 原生论文工具箱（v0.3.0）**：不启动本地桥接时，OpenAI 兼容与 Gemini API 同样可主动调用 `get_paper_outline`、`search_paper`、`read_paper_pages`、`get_paper_annotations` 查阅整篇论文与你的批注，并支持注入 `AGENTS.md` 与配置 `reasoning_effort`。
+- **Antigravity 风格交互体验（v0.4.0）**：支持会话划选与 PDF 选中文字一键 `Quote`、中断后自动回填 / `编辑重发` / `撤回`（含本地 `agy` 会话历史无缝重放）、生成中排队发送、实时思考与步骤耗时进度卡，以及 `复制为 Markdown`。
 
 ---
 
