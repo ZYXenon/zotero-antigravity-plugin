@@ -234,7 +234,7 @@ if (promptContent.includes("__SLOW__")) {
     const okData = await okHealth.json();
     assert.equal(okData.agyAvailable, true);
     assert.equal(okData.agyVersion, "1.6.1-mock");
-    assert.equal(okData.bridgeVersion, "0.4.0");
+    assert.equal(okData.bridgeVersion, "0.4.1");
 
     const modelsResp = await fetch(`${baseUrl}/api/models`);
     const modelsData = await modelsResp.json();

@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Zotero Antigravity",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Antigravity-style AI paper Q&A sidebar for Zotero 7–10 with switchable local agy bridge and direct API modes.",
   "author": "Xenon",
   "homepage_url": "https://github.com/ZYXenon/zotero-antigravity-plugin",

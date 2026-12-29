@@ -31,6 +31,16 @@
               "strict_max_version": "10.*"
             }
           }
+        },
+        {
+          "version": "0.4.1",
+          "update_link": "https://github.com/ZYXenon/zotero-antigravity-plugin/releases/download/v0.4.1/zotero-antigravity.xpi",
+          "applications": {
+            "zotero": {
+              "strict_min_version": "6.999",
+              "strict_max_version": "10.*"
+            }
+          }
         }
       ]
     }

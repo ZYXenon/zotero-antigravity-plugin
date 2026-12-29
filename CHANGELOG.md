@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.4.1] - 2026-12-29
+
+### Fixed
+- **修复流式生成时切换论文串台显示的问题**：将单全局 `isStreaming` / `activeAbortController` / `messageQueue` 重构为按 `${sessionKey}::${threadId}` 独立隔离的 `activeStreams` 与 `messageQueues`。
+  - 切换论文标签页不再阻塞渲染：新论文立即显示其自身对话内容，后台生成中的论文继续写入对应线程（切回时无缝恢复实时进度与输出）。
+  - 历史抽屉中正在后台生成的线程会显示 `生成中...` 标记，切换线程或新建对话不再误中断旧线程的生成。
+  - 待发送队列按线程隔离，不会把 A 论文的排队消息误发到 B 论文。
+
 ## [0.4.0] - 2026-12-27
 
 ### Added

@@ -116,14 +116,14 @@
   let currentPaperContext = null;
   let pendingImages = [];
   let pendingQuotes = [];
-  let messageQueue = [];
   let dismissedPdfSelection = "";
   let lastPdfSelection = null;
   let pdfPollTimer = null;
   let currentSelectionQuote = null;
   let bridgeHealth = { online: false, agyAvailable: false };
-  let activeAbortController = null;
-  let isStreaming = false;
+  // Per-thread independent streaming states & message queues keyed by `${sessionKey}::${threadId}`
+  const activeStreams = new Map();
+  const messageQueues = new Map();
   let saveTimer = null;
   let availableBridgeModels = [...FLAGSHIP_MODELS];
 
@@ -372,6 +372,35 @@
     return active;
   }
 
+  function getSessionById(key, threadId) {
+    const entry = normalizePaperEntry(key);
+    return entry.threads.find((t) => t.id === threadId) || null;
+  }
+
+  function makeStreamKey(sessionKey, threadId) {
+    return `${sessionKey}::${threadId}`;
+  }
+
+  function getActiveStreamKey() {
+    const sess = getSession(currentSessionKey);
+    return makeStreamKey(currentSessionKey, sess.id);
+  }
+
+  function getCurrentStream() {
+    return activeStreams.get(getActiveStreamKey()) || null;
+  }
+
+  function isCurrentThreadStreaming() {
+    return activeStreams.has(getActiveStreamKey());
+  }
+
+  function getQueueForKey(streamKey) {
+    if (!messageQueues.has(streamKey)) {
+      messageQueues.set(streamKey, []);
+    }
+    return messageQueues.get(streamKey);
+  }
+
   function formatRelativeTime(ts) {
     if (!ts) return "";
     const diff = Date.now() - Number(ts);
@@ -424,7 +453,10 @@
       meta.className = "za-history-item-meta";
       const count = thread.messages.length;
       const tag = thread.id === entry.activeThreadId ? "当前 · " : "";
-      meta.textContent = `${tag}${count} 条消息 · ${formatRelativeTime(thread.updatedAt)}`;
+      const genTag = activeStreams.has(makeStreamKey(currentSessionKey, thread.id))
+        ? " · 生成中..."
+        : "";
+      meta.textContent = `${tag}${count} 条消息 · ${formatRelativeTime(thread.updatedAt)}${genTag}`;
 
       main.appendChild(title);
       main.appendChild(meta);
@@ -450,9 +482,6 @@
   }
 
   function switchThread(threadId) {
-    if (isStreaming && activeAbortController) {
-      activeAbortController.abort();
-    }
     const entry = normalizePaperEntry(currentSessionKey);
     if (!entry.threads.some((t) => t.id === threadId)) return;
     entry.activeThreadId = threadId;
@@ -464,6 +493,12 @@
   }
 
   function deleteThread(threadId) {
+    const sk = makeStreamKey(currentSessionKey, threadId);
+    const stream = activeStreams.get(sk);
+    if (stream?.abortController) {
+      stream.abortController.abort();
+    }
+    messageQueues.delete(sk);
     const entry = normalizePaperEntry(currentSessionKey);
     entry.threads = entry.threads.filter((t) => t.id !== threadId);
     if (entry.threads.length === 0) {
@@ -544,8 +579,15 @@
         pagePillEl.classList.add("hidden");
       }
 
-      if (keyChanged && !isStreaming) {
+      if (keyChanged) {
+        hideSelectionPopover();
+        lastPdfSelection = null;
+        dismissedPdfSelection = "";
+        renderPdfQuoteBar();
         renderMessages();
+        if (historyDrawer && !historyDrawer.classList.contains("hidden")) {
+          renderHistoryDrawer();
+        }
       } else if (messagesEl.querySelector(".za-empty")) {
         renderMessages();
       }
@@ -615,7 +657,7 @@
 
   function updateQueueButtonUI() {
     if (!queueBtn) return;
-    const show = isStreaming && hasComposerContent();
+    const show = isCurrentThreadStreaming() && hasComposerContent();
     queueBtn.classList.toggle("hidden", !show);
   }
 
@@ -761,7 +803,8 @@
   function renderQueueBar() {
     if (!queueBar) return;
     queueBar.innerHTML = "";
-    if (messageQueue.length === 0) {
+    const queue = getQueueForKey(getActiveStreamKey());
+    if (queue.length === 0) {
       queueBar.classList.add("hidden");
       return;
     }
@@ -769,10 +812,10 @@
 
     const header = document.createElement("div");
     header.className = "za-queue-header";
-    header.textContent = `待发送队列（${messageQueue.length}）· 当前回答结束后自动发送`;
+    header.textContent = `待发送队列（${queue.length}）· 当前回答结束后自动发送`;
     queueBar.appendChild(header);
 
-    messageQueue.forEach((item, idx) => {
+    queue.forEach((item, idx) => {
       const row = document.createElement("div");
       row.className = "za-queue-item";
 
@@ -793,7 +836,7 @@
       editBtn.className = "za-msg-action-btn";
       editBtn.textContent = "编辑";
       editBtn.addEventListener("click", () => {
-        const [removed] = messageQueue.splice(idx, 1);
+        const [removed] = queue.splice(idx, 1);
         if (removed) {
           inputEl.value = inputEl.value.trim()
             ? `${removed.text}\n${inputEl.value}`
@@ -819,7 +862,7 @@
       rmBtn.textContent = "×";
       rmBtn.title = "取消排队";
       rmBtn.addEventListener("click", () => {
-        messageQueue.splice(idx, 1);
+        queue.splice(idx, 1);
         renderQueueBar();
       });
 
@@ -833,8 +876,12 @@
 
   function enqueueComposerMessage() {
     if (!hasComposerContent()) return;
-    messageQueue.push({
+    const sess = getSession(currentSessionKey);
+    const streamKey = makeStreamKey(currentSessionKey, sess.id);
+    getQueueForKey(streamKey).push({
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      sessionKey: currentSessionKey,
+      threadId: sess.id,
       text: inputEl.value.trim(),
       images: [...pendingImages],
       quotes: [...pendingQuotes],
@@ -849,16 +896,19 @@
     updateQueueButtonUI();
   }
 
-  function flushNextQueuedMessage() {
-    if (isStreaming || messageQueue.length === 0) return;
-    const next = messageQueue.shift();
-    renderQueueBar();
+  function flushNextQueuedMessage(streamKey) {
+    const queue = messageQueues.get(streamKey);
+    if (!queue || queue.length === 0 || activeStreams.has(streamKey)) return;
+    const next = queue.shift();
+    if (getActiveStreamKey() === streamKey) {
+      renderQueueBar();
+    }
     if (!next) return;
     sendMessage(next);
   }
 
   function rollbackFromUserIndex(userIdx, { restoreToComposer = false } = {}) {
-    if (isStreaming) return;
+    if (isCurrentThreadStreaming()) return;
     const sess = getSession(currentSessionKey);
     if (!Array.isArray(sess.messages) || userIdx < 0 || userIdx >= sess.messages.length) {
       return;
@@ -1235,20 +1285,133 @@
     return wrap;
   }
 
+  function renderStreamToDOM(streamState) {
+    if (!streamState || !streamState.dom) return;
+    if (getActiveStreamKey() !== streamState.streamKey) return;
+    const { assistantWrap, thoughtDetailsEl, mdEl } = streamState.dom;
+    if (!assistantWrap || !assistantWrap.isConnected) return;
+
+    const hasAnswer = Boolean(streamState.streamedText);
+    if (hasAnswer && streamState.thoughtDurationMs === null) {
+      streamState.thoughtDurationMs = Date.now() - streamState.thinkStartMs;
+      if (streamState.elapsedTimer) {
+        clearInterval(streamState.elapsedTimer);
+        streamState.elapsedTimer = null;
+      }
+    }
+    if (thoughtDetailsEl) {
+      const latestStep =
+        streamState.streamedTools.length > 0
+          ? streamState.streamedTools[streamState.streamedTools.length - 1]
+          : "";
+      if (hasAnswer && !streamState.thoughtCollapsedOnAnswer && !streamState.userToggledThought) {
+        streamState.thoughtCollapsedOnAnswer = true;
+        if (thoughtDetailsEl.open) {
+          thoughtDetailsEl.dataset.programmatic = "1";
+          thoughtDetailsEl.open = false;
+        }
+      }
+      updateThoughtBox(
+        thoughtDetailsEl,
+        streamState.streamedThought,
+        streamState.streamedTools,
+        {
+          live: !hasAnswer,
+          durationMs: hasAnswer
+            ? streamState.thoughtDurationMs
+            : Date.now() - streamState.thinkStartMs,
+          currentStep: hasAnswer ? "" : latestStep,
+        }
+      );
+    }
+
+    if (streamState.streamedText) {
+      mdEl.innerHTML = renderMarkdownMath(streamState.streamedText);
+      bindCodeCopyButtons(mdEl);
+    }
+    scrollToBottom(false);
+  }
+
+  function attachStreamDOM(streamState) {
+    const assistantWrap = document.createElement("div");
+    assistantWrap.className = "za-msg-assistant";
+    const thoughtContainer = document.createElement("div");
+    const mdEl = document.createElement("div");
+    mdEl.className = "za-md";
+    if (streamState.streamedText) {
+      mdEl.innerHTML = renderMarkdownMath(streamState.streamedText);
+      bindCodeCopyButtons(mdEl);
+    } else {
+      mdEl.innerHTML = `<span class="za-typing"><span class="za-typing-dot"></span><span class="za-typing-dot"></span><span class="za-typing-dot"></span></span>`;
+    }
+
+    const hasAnswer = Boolean(streamState.streamedText);
+    const latestStep =
+      streamState.streamedTools.length > 0
+        ? streamState.streamedTools[streamState.streamedTools.length - 1]
+        : "";
+    const thoughtDetailsEl = renderThoughtSection(
+      streamState.streamedThought,
+      streamState.streamedTools,
+      {
+        live: !hasAnswer,
+        durationMs: hasAnswer
+          ? streamState.thoughtDurationMs
+          : Date.now() - streamState.thinkStartMs,
+        currentStep: hasAnswer ? "" : latestStep,
+        open: Boolean(streamState.userOpenedThought),
+      }
+    );
+    if (thoughtDetailsEl) {
+      thoughtDetailsEl.addEventListener("toggle", () => {
+        if (thoughtDetailsEl.dataset.programmatic === "1") {
+          thoughtDetailsEl.dataset.programmatic = "";
+          return;
+        }
+        streamState.userToggledThought = true;
+        streamState.userOpenedThought = thoughtDetailsEl.open;
+      });
+      thoughtContainer.appendChild(thoughtDetailsEl);
+    }
+
+    assistantWrap.appendChild(thoughtContainer);
+    assistantWrap.appendChild(mdEl);
+    streamState.dom = { assistantWrap, thoughtDetailsEl, mdEl };
+    return assistantWrap;
+  }
+
   function renderMessages() {
     messagesEl.innerHTML = "";
     const sess = getSession(currentSessionKey);
-    if (!sess.messages || sess.messages.length === 0) {
+    const activeKey = makeStreamKey(currentSessionKey, sess.id);
+
+    // Detach stale DOM references from streams belonging to other papers/threads
+    for (const [key, state] of activeStreams.entries()) {
+      if (key !== activeKey) {
+        state.dom = null;
+      }
+    }
+
+    const activeStream = activeStreams.get(activeKey) || null;
+    if ((!sess.messages || sess.messages.length === 0) && !activeStream) {
       messagesEl.appendChild(renderEmptyState());
+      syncStreamingUI();
       return;
     }
-    sess.messages.forEach((msg, idx) => {
+
+    (sess.messages || []).forEach((msg, idx) => {
       if (msg.role === "user") {
         messagesEl.appendChild(renderUserMessage(msg, idx));
       } else {
         messagesEl.appendChild(renderAssistantMessage(msg, idx));
       }
     });
+
+    if (activeStream) {
+      messagesEl.appendChild(attachStreamDOM(activeStream));
+    }
+
+    syncStreamingUI();
     scrollToBottom(true);
   }
 
@@ -1309,18 +1472,20 @@
     inputEl.style.height = Math.min(inputEl.scrollHeight, 160) + "px";
   }
 
-  function setStreamingUI(streaming) {
-    isStreaming = streaming;
+  function syncStreamingUI() {
+    const streaming = isCurrentThreadStreaming();
     sendBtn.classList.toggle("streaming", streaming);
     sendIcon.classList.toggle("hidden", streaming);
     stopIcon.classList.toggle("hidden", !streaming);
     sendBtn.title = streaming ? "停止生成" : "发送 (Enter)";
     updateQueueButtonUI();
+    renderQueueBar();
   }
 
   async function sendMessage(queuedItem = null) {
-    if (!queuedItem && isStreaming) {
-      if (activeAbortController) activeAbortController.abort();
+    if (!queuedItem && isCurrentThreadStreaming()) {
+      const curStream = getCurrentStream();
+      if (curStream?.abortController) curStream.abortController.abort();
       return;
     }
 
@@ -1337,35 +1502,75 @@
     const requestPrefs = { ...prefs };
     const activeMode = requestPrefs.mode || "bridge";
     const endpoint = String(requestPrefs.openaiBaseUrl || "https://api.openai.com/v1").replace(/\/+$/, "");
-    const userTurns = getSession(currentSessionKey).messages
-      .filter(msg => msg.role === "user").map(msg => msg.text);
+
+    let targetSessionKey;
+    let targetPaperEntry;
+    let targetSess;
+    let requestPaperContext = currentPaperContext;
+
+    if (fromQueue && queuedItem.sessionKey && queuedItem.threadId) {
+      targetSessionKey = queuedItem.sessionKey;
+      targetPaperEntry = normalizePaperEntry(targetSessionKey);
+      targetSess = getSessionById(targetSessionKey, queuedItem.threadId);
+      if (!targetSess) return;
+      if (targetSessionKey === currentSessionKey && host && prefs.contextMode !== "none") {
+        try {
+          requestPaperContext = await host.getPaperContext(prefs.contextMode);
+          currentPaperContext = requestPaperContext;
+        } catch {
+          // Use cached context
+        }
+      }
+    } else {
+      // Refresh paper context right before sending if not in "none" mode
+      if (host && prefs.contextMode !== "none") {
+        try {
+          const refreshed = await host.getPaperContext(prefs.contextMode);
+          requestPaperContext = refreshed;
+          currentPaperContext = refreshed;
+          const refreshedKey = refreshed?.itemKey || "__general__";
+          if (refreshedKey !== currentSessionKey) {
+            currentSessionKey = refreshedKey;
+            if (refreshed?.title) {
+              paperTitleEl.textContent = refreshed.title;
+              paperTitleEl.title = refreshed.title;
+            }
+            renderMessages();
+          }
+          if (refreshed?.pageNumber) {
+            pagePillEl.textContent = refreshed.pageCount
+              ? `第 ${refreshed.pageNumber}/${refreshed.pageCount} 页`
+              : `第 ${refreshed.pageNumber} 页`;
+            pagePillEl.classList.remove("hidden");
+          }
+        } catch {
+          // Use cached context
+        }
+      }
+      targetSessionKey = currentSessionKey;
+      targetPaperEntry = normalizePaperEntry(targetSessionKey);
+      targetSess = getSession(targetSessionKey);
+    }
+
+    const streamKey = makeStreamKey(targetSessionKey, targetSess.id);
+    if (activeStreams.has(streamKey)) {
+      return;
+    }
+
+    if (requestPaperContext?.title && (!targetPaperEntry.title || targetSessionKey === requestPaperContext.itemKey)) {
+      targetPaperEntry.title = requestPaperContext.title;
+    }
+
+    const userTurns = targetSess.messages
+      .filter((msg) => msg.role === "user")
+      .map((msg) => msg.text);
     userTurns.push(text);
 
-    // Refresh paper context right before sending if not in "none" mode
-    if (host && prefs.contextMode !== "none") {
-      try {
-        currentPaperContext = await host.getPaperContext(prefs.contextMode);
-        if (currentPaperContext?.pageNumber) {
-          pagePillEl.textContent = currentPaperContext.pageCount
-            ? `第 ${currentPaperContext.pageNumber}/${currentPaperContext.pageCount} 页`
-            : `第 ${currentPaperContext.pageNumber} 页`;
-          pagePillEl.classList.remove("hidden");
-        }
-      } catch {
-        // Use cached context
-      }
-    }
-
-    const sess = getSession(currentSessionKey);
-    const paperEntry = normalizePaperEntry(currentSessionKey);
-    if (currentPaperContext?.title) {
-      paperEntry.title = currentPaperContext.title;
-    }
-
-    const historySnapshot = sess.messages.map((msg) => {
-      let msgText = msg.role === "user" && Array.isArray(msg.quotes) && msg.quotes.length > 0
-        ? window.ZAClients.formatMessageWithQuotes(msg.text, msg.quotes)
-        : msg.text;
+    const historySnapshot = targetSess.messages.map((msg) => {
+      let msgText =
+        msg.role === "user" && Array.isArray(msg.quotes) && msg.quotes.length > 0
+          ? window.ZAClients.formatMessageWithQuotes(msg.text, msg.quotes)
+          : msg.text;
       if (activeMode === "openai" && msg.fileContext && msg.fileEndpoint === endpoint) {
         msgText = msgText + "\n\n" + msg.fileContext;
       }
@@ -1379,13 +1584,13 @@
       quotes: quotesToSend,
       timestamp: Date.now(),
     };
-    const userMsgIdx = sess.messages.length;
-    sess.messages.push(userMsg);
-    if (!sess.title || sess.title === "新对话") {
-      sess.title = deriveThreadTitle(sess.messages);
+    const userMsgIdx = targetSess.messages.length;
+    targetSess.messages.push(userMsg);
+    if (!targetSess.title || targetSess.title === "新对话") {
+      targetSess.title = deriveThreadTitle(targetSess.messages);
     }
-    sess.updatedAt = Date.now();
-    paperEntry.updatedAt = sess.updatedAt;
+    targetSess.updatedAt = Date.now();
+    targetPaperEntry.updatedAt = targetSess.updatedAt;
 
     if (!fromQueue) {
       inputEl.value = "";
@@ -1396,108 +1601,64 @@
       renderPendingQuotes();
     }
 
-    // Remove empty state if present
-    const emptyEl = messagesEl.querySelector(".za-empty");
-    if (emptyEl) emptyEl.remove();
+    const streamState = {
+      streamKey,
+      sessionKey: targetSessionKey,
+      threadId: targetSess.id,
+      abortController: new AbortController(),
+      streamedText: "",
+      streamedThought: "",
+      streamedTools: [],
+      thinkStartMs: Date.now(),
+      thoughtDurationMs: null,
+      userToggledThought: false,
+      userOpenedThought: false,
+      thoughtCollapsedOnAnswer: false,
+      renderScheduled: false,
+      elapsedTimer: null,
+      dom: null,
+    };
+    activeStreams.set(streamKey, streamState);
 
-    messagesEl.appendChild(renderUserMessage(userMsg, userMsgIdx));
-
-    // Create streaming assistant placeholder DOM with live progress card
-    const assistantWrap = document.createElement("div");
-    assistantWrap.className = "za-msg-assistant";
-    const thoughtContainer = document.createElement("div");
-    const mdEl = document.createElement("div");
-    mdEl.className = "za-md";
-    mdEl.innerHTML = `<span class="za-typing"><span class="za-typing-dot"></span><span class="za-typing-dot"></span><span class="za-typing-dot"></span></span>`;
-    assistantWrap.appendChild(thoughtContainer);
-    assistantWrap.appendChild(mdEl);
-    messagesEl.appendChild(assistantWrap);
-    scrollToBottom(true);
-
-    let streamedText = "";
-    let streamedThought = "";
-    const streamedTools = [];
-    let renderScheduled = false;
-    const thinkStartMs = Date.now();
-    let thoughtDurationMs = null;
-    let userToggledThought = false;
-    let thoughtCollapsedOnAnswer = false;
-    let thoughtDetailsEl = renderThoughtSection("", [], {
-      live: true,
-      durationMs: 0,
-      currentStep: "",
-      open: false,
-    });
-    if (thoughtDetailsEl) {
-      thoughtDetailsEl.addEventListener("toggle", () => {
-        if (thoughtDetailsEl.dataset.programmatic === "1") {
-          thoughtDetailsEl.dataset.programmatic = "";
-          return;
-        }
-        userToggledThought = true;
-      });
-      thoughtContainer.appendChild(thoughtDetailsEl);
+    if (getActiveStreamKey() === streamKey) {
+      const emptyEl = messagesEl.querySelector(".za-empty");
+      if (emptyEl) emptyEl.remove();
+      messagesEl.appendChild(renderUserMessage(userMsg, userMsgIdx));
+      messagesEl.appendChild(attachStreamDOM(streamState));
+      scrollToBottom(true);
+    }
+    syncStreamingUI();
+    if (historyDrawer && !historyDrawer.classList.contains("hidden")) {
+      renderHistoryDrawer();
     }
 
-    let elapsedTimer = setInterval(() => {
-      if (streamedText || !thoughtDetailsEl) return;
-      const latestStep = streamedTools.length > 0 ? streamedTools[streamedTools.length - 1] : "";
-      updateThoughtBox(thoughtDetailsEl, streamedThought, streamedTools, {
-        live: true,
-        durationMs: Date.now() - thinkStartMs,
-        currentStep: latestStep,
-      });
+    streamState.elapsedTimer = setInterval(() => {
+      if (streamState.streamedText) return;
+      renderStreamToDOM(streamState);
     }, 200);
 
-    const stopElapsedTimer = () => {
-      if (elapsedTimer) {
-        clearInterval(elapsedTimer);
-        elapsedTimer = null;
+    const stopStreamTimer = () => {
+      if (streamState.elapsedTimer) {
+        clearInterval(streamState.elapsedTimer);
+        streamState.elapsedTimer = null;
       }
-    };
-
-    const flushAssistantDOM = () => {
-      renderScheduled = false;
-      const hasAnswer = Boolean(streamedText);
-      if (hasAnswer && thoughtDurationMs === null) {
-        thoughtDurationMs = Date.now() - thinkStartMs;
-        stopElapsedTimer();
-      }
-      if (thoughtDetailsEl) {
-        const latestStep = streamedTools.length > 0 ? streamedTools[streamedTools.length - 1] : "";
-        if (hasAnswer && !thoughtCollapsedOnAnswer && !userToggledThought) {
-          thoughtCollapsedOnAnswer = true;
-          if (thoughtDetailsEl.open) {
-            thoughtDetailsEl.dataset.programmatic = "1";
-            thoughtDetailsEl.open = false;
-          }
-        }
-        updateThoughtBox(thoughtDetailsEl, streamedThought, streamedTools, {
-          live: !hasAnswer,
-          durationMs: hasAnswer ? thoughtDurationMs : Date.now() - thinkStartMs,
-          currentStep: hasAnswer ? "" : latestStep,
-        });
-      }
-
-      if (streamedText) {
-        mdEl.innerHTML = renderMarkdownMath(streamedText);
-        bindCodeCopyButtons(mdEl);
-      }
-      scrollToBottom(false);
     };
 
     const scheduleAssistantDOM = () => {
-      if (renderScheduled) return;
-      renderScheduled = true;
-      requestAnimationFrame(flushAssistantDOM);
+      if (streamState.renderScheduled) return;
+      streamState.renderScheduled = true;
+      requestAnimationFrame(() => {
+        streamState.renderScheduled = false;
+        renderStreamToDOM(streamState);
+      });
     };
 
-    activeAbortController = new AbortController();
-    setStreamingUI(true);
     let completedNormally = false;
     const outgoingMessage = window.ZAClients.formatMessageWithQuotes(text, quotesToSend);
     const shouldReplayBridge =
-      activeMode === "bridge" && Boolean(sess.needsReplay) && !sess.agyConversationId;
+      activeMode === "bridge" &&
+      Boolean(targetSess.needsReplay) &&
+      !targetSess.agyConversationId;
     const priorMessages = shouldReplayBridge
       ? historySnapshot
           .filter((m) => m && (m.role === "user" || m.role === "assistant") && m.text)
@@ -1525,68 +1686,79 @@
         paperTools: host?.paperTools || null,
         agentsGuide,
         priorMessages,
-        readLocalFile: host?.readReferencedFiles ? async path => {
-          if (!window.ZAClients.isUserFilePath(path, userTurns)) {
-            throw new Error("只能读取用户在此对话中明确给出完整路径的 PDF 或文本文件。");
-          }
-          return host.readReferencedFiles([path]);
-        } : null,
+        readLocalFile: host?.readReferencedFiles
+          ? async (path) => {
+              if (!window.ZAClients.isUserFilePath(path, userTurns)) {
+                throw new Error("只能读取用户在此对话中明确给出完整路径的 PDF 或文本文件。");
+              }
+              return host.readReferencedFiles([path]);
+            }
+          : null,
         images: imagesToSend,
-        paperContext: currentPaperContext,
-        agyConversationId: sess.agyConversationId || null,
-        signal: activeAbortController.signal,
+        paperContext: requestPaperContext,
+        agyConversationId: targetSess.agyConversationId || null,
+        signal: streamState.abortController.signal,
         onMeta: ({ conversationId }) => {
           if (conversationId) {
-            sess.agyConversationId = conversationId;
+            targetSess.agyConversationId = conversationId;
           }
         },
         onThought: (chunk) => {
-          streamedThought += chunk;
+          streamState.streamedThought += chunk;
           scheduleAssistantDOM();
         },
         onTool: (summary) => {
-          streamedTools.push(summary);
+          streamState.streamedTools.push(summary);
           scheduleAssistantDOM();
         },
         onDelta: (chunk) => {
-          streamedText += chunk;
+          streamState.streamedText += chunk;
           scheduleAssistantDOM();
         },
       });
 
-      stopElapsedTimer();
-      if (thoughtDurationMs === null) {
-        thoughtDurationMs = Date.now() - thinkStartMs;
+      stopStreamTimer();
+      if (streamState.thoughtDurationMs === null) {
+        streamState.thoughtDurationMs = Date.now() - streamState.thinkStartMs;
       }
 
       if (result.conversationId) {
-        sess.agyConversationId = result.conversationId;
+        targetSess.agyConversationId = result.conversationId;
       }
       if (shouldReplayBridge) {
-        sess.needsReplay = false;
+        targetSess.needsReplay = false;
       }
 
       const finalMsg = {
         role: "assistant",
-        text: streamedText || result.fullText || "",
-        thought: streamedThought,
-        tools: streamedTools,
-        thoughtDurationMs,
+        text: streamState.streamedText || result.fullText || "",
+        thought: streamState.streamedThought,
+        tools: streamState.streamedTools,
+        thoughtDurationMs: streamState.thoughtDurationMs,
         mode: activeMode,
-        model: activeMode === "bridge" ? (requestPrefs.bridgeModel || DEFAULT_BRIDGE_MODEL) : "",
+        model:
+          activeMode === "bridge"
+            ? requestPrefs.bridgeModel || DEFAULT_BRIDGE_MODEL
+            : "",
         timestamp: Date.now(),
       };
-      const assistantIdx = sess.messages.length;
-      sess.messages.push(finalMsg);
-      sess.updatedAt = Date.now();
-      normalizePaperEntry(currentSessionKey).updatedAt = sess.updatedAt;
+      const assistantIdx = targetSess.messages.length;
+      targetSess.messages.push(finalMsg);
+      targetSess.updatedAt = Date.now();
+      targetPaperEntry.updatedAt = targetSess.updatedAt;
       scheduleSaveSessions();
-      if (historyDrawer && !historyDrawer.classList.contains("hidden")) {
-        renderHistoryDrawer();
-      }
 
-      assistantWrap.replaceWith(renderAssistantMessage(finalMsg, assistantIdx));
-      scrollToBottom(false);
+      activeStreams.delete(streamKey);
+      if (getActiveStreamKey() === streamKey) {
+        if (streamState.dom?.assistantWrap?.isConnected) {
+          streamState.dom.assistantWrap.replaceWith(
+            renderAssistantMessage(finalMsg, assistantIdx)
+          );
+        } else {
+          renderMessages();
+        }
+        scrollToBottom(false);
+      }
 
       if (activeMode === "bridge") {
         bridgeHealth = { ...bridgeHealth, online: true, agyAvailable: true };
@@ -1594,80 +1766,112 @@
       }
       completedNormally = true;
     } catch (err) {
-      stopElapsedTimer();
-      if (thoughtDurationMs === null) {
-        thoughtDurationMs = Date.now() - thinkStartMs;
+      stopStreamTimer();
+      if (streamState.thoughtDurationMs === null) {
+        streamState.thoughtDurationMs = Date.now() - streamState.thinkStartMs;
       }
+      activeStreams.delete(streamKey);
+
+      const isViewingTarget = getActiveStreamKey() === streamKey;
       if (err?.name === "AbortError") {
-        if (streamedText) {
+        if (streamState.streamedText) {
           const stoppedMsg = {
             role: "assistant",
-            text: streamedText,
+            text: streamState.streamedText,
             interrupted: true,
-            thought: streamedThought,
-            tools: streamedTools,
-            thoughtDurationMs,
+            thought: streamState.streamedThought,
+            tools: streamState.streamedTools,
+            thoughtDurationMs: streamState.thoughtDurationMs,
             mode: activeMode,
-            model: activeMode === "bridge" ? (requestPrefs.bridgeModel || DEFAULT_BRIDGE_MODEL) : "",
+            model:
+              activeMode === "bridge"
+                ? requestPrefs.bridgeModel || DEFAULT_BRIDGE_MODEL
+                : "",
             timestamp: Date.now(),
           };
-          const assistantIdx = sess.messages.length;
-          sess.messages.push(stoppedMsg);
+          const assistantIdx = targetSess.messages.length;
+          targetSess.messages.push(stoppedMsg);
           scheduleSaveSessions();
-          assistantWrap.replaceWith(renderAssistantMessage(stoppedMsg, assistantIdx));
+          if (isViewingTarget) {
+            if (streamState.dom?.assistantWrap?.isConnected) {
+              streamState.dom.assistantWrap.replaceWith(
+                renderAssistantMessage(stoppedMsg, assistantIdx)
+              );
+            } else {
+              renderMessages();
+            }
+          }
         } else {
           // Aborted before any answer text arrived: withdraw turn & restore to composer
-          assistantWrap.remove();
-          sess.messages.pop();
+          targetSess.messages.pop();
           if (activeMode === "bridge") {
-            sess.agyConversationId = null;
-            sess.needsReplay = sess.messages.length > 0;
+            targetSess.agyConversationId = null;
+            targetSess.needsReplay = targetSess.messages.length > 0;
           }
-          sess.title = sess.messages.length > 0 ? deriveThreadTitle(sess.messages) : "新对话";
+          targetSess.title =
+            targetSess.messages.length > 0
+              ? deriveThreadTitle(targetSess.messages)
+              : "新对话";
           scheduleSaveSessions();
-          inputEl.value = text;
-          pendingImages = [...imagesToSend];
-          pendingQuotes = [...quotesToSend];
-          renderPendingImages();
-          renderPendingQuotes();
-          autoGrowInput();
-          renderMessages();
-          inputEl.focus();
+          if (isViewingTarget) {
+            if (streamState.dom?.assistantWrap?.isConnected) {
+              streamState.dom.assistantWrap.remove();
+            }
+            inputEl.value = text;
+            pendingImages = [...imagesToSend];
+            pendingQuotes = [...quotesToSend];
+            renderPendingImages();
+            renderPendingQuotes();
+            autoGrowInput();
+            renderMessages();
+            inputEl.focus();
+          }
         }
       } else {
         const errMsg = {
           role: "assistant",
           text: "",
-          thought: streamedThought,
-          tools: streamedTools,
-          thoughtDurationMs,
+          thought: streamState.streamedThought,
+          tools: streamState.streamedTools,
+          thoughtDurationMs: streamState.thoughtDurationMs,
           error: err?.message || String(err),
           mode: activeMode,
           timestamp: Date.now(),
         };
-        const assistantIdx = sess.messages.length;
-        sess.messages.push(errMsg);
+        const assistantIdx = targetSess.messages.length;
+        targetSess.messages.push(errMsg);
         scheduleSaveSessions();
-        assistantWrap.replaceWith(renderAssistantMessage(errMsg, assistantIdx));
+        if (isViewingTarget) {
+          if (streamState.dom?.assistantWrap?.isConnected) {
+            streamState.dom.assistantWrap.replaceWith(
+              renderAssistantMessage(errMsg, assistantIdx)
+            );
+          } else {
+            renderMessages();
+          }
+        }
         if (activeMode === "bridge") {
           refreshBridgeHealth();
         }
       }
-      scrollToBottom(true);
+      if (isViewingTarget) {
+        scrollToBottom(true);
+      }
     } finally {
-      stopElapsedTimer();
-      activeAbortController = null;
-      setStreamingUI(false);
-      if (completedNormally && messageQueue.length > 0) {
-        setTimeout(() => flushNextQueuedMessage(), 80);
+      stopStreamTimer();
+      activeStreams.delete(streamKey);
+      syncStreamingUI();
+      if (historyDrawer && !historyDrawer.classList.contains("hidden")) {
+        renderHistoryDrawer();
+      }
+      const queue = messageQueues.get(streamKey);
+      if (completedNormally && queue && queue.length > 0) {
+        setTimeout(() => flushNextQueuedMessage(streamKey), 80);
       }
     }
   }
 
   function startNewChat() {
-    if (isStreaming && activeAbortController) {
-      activeAbortController.abort();
-    }
     const entry = normalizePaperEntry(currentSessionKey);
     const current = getSession(currentSessionKey);
 
@@ -1899,7 +2103,7 @@
   inputEl.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
-      if (isStreaming) {
+      if (isCurrentThreadStreaming()) {
         if (hasComposerContent()) {
           enqueueComposerMessage();
         }
